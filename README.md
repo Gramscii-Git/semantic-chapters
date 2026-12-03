@@ -22,7 +22,7 @@ semantic-chapters search report-topics.json "Did the sample complete the test?" 
   --runtime runtime.json --limit 3 --min-score 0.4
 ```
 
-Use the same embedding space for input passages and search queries. Calibrate the minimum cosine score on your corpus. Search ranks vectors that contain the section title, its verified claims, and its keyword text. A keyword retains only its text and nearest source chunk IDs. Its temporary vector is used during indexing to locate those chunks.
+Use the same embedding space for input passages and search queries. Search ranks vectors that contain the section title, its verified claims, and its keyword text. A keyword retains only its text and nearest source chunk IDs. Its temporary vector is used during indexing to locate those chunks.
 
 The pipeline counts input tokens and reserves completion tokens before every generation request. Set the shared context window no higher than the smaller chat model context. Verification batching reserves room for both the candidate and the verdict. A large topic is summarized in multiple source batches. A chunk that cannot fit on its own produces an explicit error and should be split before indexing. The build checks that each cited quote occurs verbatim in its source chunk and sends the title and claims to a separate verification call. The verifier checks whether the evidence supports the claims in context. Verification is model-assisted and its accuracy depends on the models and documents.
 
@@ -63,7 +63,7 @@ The built-in search ranks enriched summary embeddings by cosine similarity and r
 
 A host application can also index topic summaries as the first stage of a hybrid search. Apply metadata and access filters, search by meaning and with BM25, fuse the scores, and rerank the summary candidates. A second query variant and a starting fusion weight of 70% vector and 30% BM25 are configurable choices for that host. Expand the selected summaries to their chunk IDs, then retrieve and rank the original passages for the answer and citations.
 
-A compact summary index can narrow the candidate set. Compare recall of the original evidence, answer quality, and query latency against direct chunk retrieval before claiming an improvement. Include questions whose answers are small details that a summary may omit.
+A compact summary index can narrow the candidate set. Embedding-based clustering can group unrelated passages or split related ones. A model-generated summary can omit or misstate a detail. Review topic assignments on representative documents, then tune the minimum cosine score (`min_score`) using questions with known supporting chunks. Compare how often the search finds those chunks, along with answer quality and query latency, against direct chunk retrieval.
 
 ## Development
 
