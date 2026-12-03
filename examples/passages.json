@@ -1,0 +1,11 @@
+{
+  "chapter_count": 2,
+  "min_size": 2,
+  "max_size": 2,
+  "passages": [
+    {"id": "test-method", "embedding": [1.0, 0.02]},
+    {"id": "billing-period", "embedding": [0.02, 1.0]},
+    {"id": "test-results", "embedding": [0.98, 0.08]},
+    {"id": "billing-total", "embedding": [0.10, 0.96]}
+  ]
+}
