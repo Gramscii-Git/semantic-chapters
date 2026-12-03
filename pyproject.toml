@@ -4,17 +4,20 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gramscii-semantic-chapters"
-version = "0.1.0"
-description = "Group document passages by cosine similarity with explicit chapter sizes."
+version = "0.2.0"
+description = "Group document passages and search their summaries with source traceability."
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = ["numpy>=1.26", "scipy>=1.11"]
+dependencies = ["numpy>=1.26", "pydantic>=2.7,<3", "scipy>=1.11"]
 
 [project.scripts]
 semantic-chapters = "semantic_chapters.__main__:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+semantic_chapters = ["prompts/*.md"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["semantic_chapters"]
