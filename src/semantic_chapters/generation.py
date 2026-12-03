@@ -1,0 +1,101 @@
+"""Validate prompt contracts and make budgeted structured generation requests."""
+
+import re
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from importlib.resources import files
+from string import Formatter
+from typing import TypeVar
+
+import numpy as np
+from pydantic import ValidationError
+
+from .index import IndexSettings, Record
+
+T = TypeVar("T", bound=Record)
+_FENCE = re.compile(r"\A```(?:json)?[ \t]*\r?\n(.*?)\r?\n```\Z", re.IGNORECASE | re.DOTALL)
+
+
+class ModelOutputError(ValueError):
+    """The model output fails its format or grounding contract."""
+
+
+class InputBudgetError(ValueError):
+    """The request cannot fit within the configured model context."""
+
+
+@dataclass(frozen=True)
+class GenerationRequest:
+    model: str
+    task: str
+    prompt: str
+    schema: dict
+    max_output_tokens: int
+
+
+@dataclass(frozen=True)
+class Runtime:
+    generation_model: str
+    verification_model: str
+    embedding_model: str
+    generate: Callable[[GenerationRequest], str]
+    embed: Callable[[list[str]], Sequence[Sequence[float]] | np.ndarray]
+    count_input_tokens: Callable[[GenerationRequest], int]
+    count_embedding_tokens: Callable[[str], int]
+
+
+def load_prompt(name: str, values: set[str]) -> str:
+    prompt = files("semantic_chapters").joinpath("prompts", name).read_text(encoding="utf-8")
+    fields = [
+        (field, spec, conversion) for _, field, spec, conversion in Formatter().parse(prompt)
+        if field is not None
+    ]
+    if {field for field, _, _ in fields} != values or any(
+        spec or conversion is not None for _, spec, conversion in fields
+    ):
+        raise ValueError(f"{name} must declare exactly these placeholders: {', '.join(sorted(values))}")
+    return prompt
+
+
+def fits(runtime: Runtime, request: GenerationRequest, window: int, *, reserve: int = 0) -> bool:
+    count = runtime.count_input_tokens(request)
+    if type(count) is not int or count < 0:
+        raise ValueError("the tokenizer must return a nonnegative integer")
+    return count + request.max_output_tokens + reserve <= window
+
+
+def checked_output(
+    runtime: Runtime,
+    settings: IndexSettings,
+    request_for: Callable[[str], GenerationRequest],
+    output: type[T],
+    check: Callable[[T], None] | None = None,
+) -> T:
+    feedback = ""
+    for attempt in range(1, settings.max_attempts + 1):
+        request = request_for(feedback)
+        if not fits(runtime, request, settings.context_window):
+            raise InputBudgetError(f"{request.task} exceeds the configured model context")
+        raw = runtime.generate(request)
+        try:
+            if not isinstance(raw, str):
+                raise ModelOutputError("return a JSON string")
+            cleaned = raw.strip()
+            fenced = _FENCE.fullmatch(cleaned)
+            result = output.model_validate_json(fenced[1] if fenced else cleaned)
+            if check is not None:
+                check(result)
+        except (ValidationError, ModelOutputError) as error:
+            feedback = _validation_feedback(error)
+            if attempt == settings.max_attempts:
+                raise ModelOutputError(f"{request.task} failed after {attempt} attempts: {feedback}") from error
+        else:
+            return result
+    raise RuntimeError("max_attempts must be positive")
+
+
+def _validation_feedback(error: ValidationError | ModelOutputError) -> str:
+    if isinstance(error, ModelOutputError):
+        return str(error)
+    violations = ", ".join(sorted({item["type"] for item in error.errors(include_input=False)}))
+    return f"Fix the JSON schema violations: {violations}"

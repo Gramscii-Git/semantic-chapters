@@ -1,124 +1,183 @@
 import json
+import sqlite3
+import tempfile
 import unittest
+from collections import Counter, defaultdict
+from contextlib import closing
+from pathlib import Path
 
 from semantic_chapters import (
-    ChapterIndex,
     Document,
     IndexSettings,
     Passage,
+    Runtime,
+    TopicIndex,
     build_index,
 )
 
 DOCUMENT = Document(
-    document_id="report", source_language="Italian", output_language="English",
+    document_id=" report ", source_language="Italian", output_language="English",
     document_category="technical report",
 )
 SETTINGS = IndexSettings(
-    chapter_count=2, min_size=2, max_size=2, keyword_limit=2, chunks_per_keyword=1,
+    max_topics=2, keyword_limit=2, chunks_per_keyword=1, max_attempts=3,
+    context_window=1024, max_output_tokens=128, embedding_context_window=1024,
 )
 PASSAGES = (
-    Passage(chunk_id="durability-method", text="Metodologia della prova di durata.", embedding=(1, 0, 0)),
-    Passage(chunk_id="invoice", text="La fattura indica il totale da pagare.", embedding=(0, 1, 0)),
-    Passage(chunk_id="durability-result", text="Il campione ha resistito a 40 cicli.", embedding=(1, 0, 0.3)),
-    Passage(chunk_id="vat", text="Il totale comprende IVA.", embedding=(0, 1, 0.3)),
+    Passage(chunk_id=" method ", text="Method and test setup.", embedding=(1, 0, 0)),
+    Passage(chunk_id="invoice", text="The invoice covers April.", embedding=(0, 1, 0)),
+    Passage(chunk_id="result", text="The sample withstood 40 cycles.", embedding=(1, 0, .3)),
+    Passage(chunk_id="vat", text="The invoice includes VAT.", embedding=(0, 1, .3)),
 )
-RESPONSES = (
-    {"title": "Durability", "summary": "The sample withstood 40 cycles."},
-    {"keywords": ["test method", "40 cycles"]},
-    {"title": "Billing", "summary": "The invoice total includes VAT."},
-    {"keywords": ["VAT"]},
-)
-VECTORS = {
-    "The sample withstood 40 cycles.": [1, 0, 0.13],
-    "test method": [1, 0, 0],
-    "40 cycles": [1, 0, 0.3],
-    "The invoice total includes VAT.": [0, 1, 0.17],
-    "VAT": [0, 1, 0.3],
-}
 
 
-class ChapterIndexTest(unittest.TestCase):
-    def setUp(self):
-        self.prompts = []
-        self.embedding_batches = []
-        self.responses = iter(RESPONSES)
+def _source(prompt: str) -> list[dict]:
+    return json.loads(prompt.split("Source passages as JSON:\n")[1])
 
-    def generate(self, prompt):
-        self.prompts.append(prompt)
-        return json.dumps(next(self.responses))
+
+class Provider:
+    def __init__(self):
+        self.events = Counter()
+        self.requests = defaultdict(list)
+        self.overrides = defaultdict(list)
+        self.embedding_inputs = []
+
+    def generate(self, request):
+        self.events[request.task] += 1
+        self.requests[request.task].append(request)
+        if self.overrides[request.task]:
+            response = self.overrides[request.task].pop(0)
+            if isinstance(response, Exception):
+                raise response
+            return response
+        if request.task == "summary":
+            passages = _source(request.prompt)
+            excerpts = [
+                (p["chunk_id"], p["text"].split(". ", 1)[0] + "." if ". " in p["text"] else p["text"])
+                for p in passages
+            ]
+            return json.dumps({
+                "title": "Endurance protocol" if any(p["chunk_id"] in {" method ", "result"} for p in passages)
+                else "Invoice aggregate",
+                "claims": [
+                    {"text": excerpt, "evidence": [{"chunk_id": item, "quote": excerpt}]}
+                    for item, excerpt in excerpts
+                ],
+            })
+        if request.task == "verification":
+            return '{"title_supported": true, "unsupported_claims": []}'
+        return '{"keywords": ["stress test"]}' if "Endurance protocol" in request.prompt else '{"keywords": ["VAT"]}'
 
     def embed(self, texts):
-        self.embedding_batches.append(texts)
-        return [VECTORS[text] for text in texts]
+        self.embedding_inputs.extend(texts)
+        return [[0, 1, .3] if "VAT" in text else [1, 0, .3] for text in texts]
 
-    def build(self):
+    def count(self, request):
+        return len(request.prompt.split())
+
+    def runtime(self):
+        return Runtime(" writer ", " verifier ", " encoder ", self.generate, self.embed, self.count, len)
+
+
+class TopicIndexTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.checkpoint = Path(directory.name) / "build.sqlite"
+        self.provider = Provider()
+
+    def build(self, settings=SETTINGS):
         return build_index(
-            PASSAGES, document=DOCUMENT, settings=SETTINGS, embedding_model="test-encoder",
-            generate=self.generate, embed=self.embed,
+            PASSAGES, document=DOCUMENT, settings=settings, runtime=self.provider.runtime(),
+            checkpoint=self.checkpoint,
         )
 
-    def test_build_uses_cluster_sources_and_extracts_keywords_from_summary(self):
+    def rows(self):
+        with closing(sqlite3.connect(self.checkpoint)) as database:
+            return dict(database.execute("SELECT key, payload FROM stages").fetchall())
+
+    def test_summary_search_preserves_opaque_ids_and_canonicalizes_model_names(self):
+        index = TopicIndex.model_validate_json(self.build().model_dump_json())
+        result = index.search_summaries((1, 0, .3), embedding_model=" encoder ", limit=3, min_score=.5)
+        self.assertEqual(len(result), 1)
+        self.assertEqual(index.document.document_id, " report ")
+        self.assertEqual(result[0].topic.chunk_ids, (" method ", "result"))
+        self.assertEqual(result[0].topic.sections[0].summary.claims[0].evidence[0].chunk_id, " method ")
+        self.assertIn("Endurance protocol", self.provider.embedding_inputs[0])
+        self.assertIn("stress test", self.provider.embedding_inputs[0])
+        self.assertEqual(result[0].topic.sections[0].keywords[0].chunk_ids, ("result",))
+        self.assertNotIn("embedding", result[0].topic.sections[0].keywords[0].model_dump())
+        self.assertEqual(index.search_summaries((0, 0, 1), embedding_model="encoder", limit=3, min_score=.9), [])
+        for request in self.provider.requests["verification"]:
+            self.assertEqual(request.model, "verifier")
+            self.assertIn("technical report", request.prompt)
+
+    def test_fenced_json_is_normalized_and_invalid_keywords_are_retried(self):
+        self.provider.overrides["keywords"] = [
+            '{"keywords": ["stress test"], "extra": true}',
+            '{"keywords": ["Stress test", "stress test"]}',
+            '```json\n{"keywords": ["stress test"]}\n```',
+        ]
         index = self.build()
-        first, second = index.chapters
-        self.assertEqual(first.chunk_ids, ("durability-method", "durability-result"))
-        self.assertEqual(second.chunk_ids, ("invoice", "vat"))
-        self.assertEqual(first.keywords[0].chunk_ids, ("durability-method",))
-        self.assertEqual(first.keywords[1].chunk_ids, ("durability-result",))
-        self.assertEqual(second.keywords[0].chunk_ids, ("vat",))
-        self.assertIn(PASSAGES[0].text, self.prompts[0])
-        self.assertIn(PASSAGES[2].text, self.prompts[0])
-        self.assertNotIn(PASSAGES[1].text, self.prompts[0])
-        self.assertIn(first.summary, self.prompts[1])
-        self.assertNotIn(PASSAGES[0].text, self.prompts[1])
-        self.assertEqual(self.embedding_batches[0], [first.summary, "test method", "40 cycles"])
-        for prompt in self.prompts:
-            self.assertIn("Source language: Italian", prompt)
-            self.assertIn("Output language: English", prompt)
-            self.assertIn("Document category: technical report", prompt)
+        first = self.provider.requests["keywords"][0]
+        self.assertFalse(first.schema["additionalProperties"])
+        self.assertEqual(first.schema["properties"]["keywords"]["maxItems"], 2)
+        self.assertEqual(index.topics[0].sections[0].keywords[0].text, "stress test")
+        self.assertEqual(self.provider.events["summary"], 2)
+        self.assertEqual(self.provider.events["keywords"], 4)
 
-    def test_round_trip_and_search_return_the_summary_source_chunks(self):
-        index = ChapterIndex.model_validate_json(self.build().model_dump_json())
-        matches = index.search_summaries((0, 1, 0.17), embedding_model="test-encoder", limit=1)
-        self.assertEqual(len(matches), 1)
-        self.assertEqual(matches[0].chapter.title, "Billing")
-        self.assertEqual(matches[0].chapter.chunk_ids, ("invoice", "vat"))
-        self.assertAlmostEqual(matches[0].score, 1.0)
+    def test_too_many_keywords_are_retried(self):
+        self.provider.overrides["keywords"] = ['{"keywords": ["one", "two", "three"]}']
+        self.build()
+        self.assertIn("requested number", self.provider.requests["keywords"][1].prompt)
 
-    def test_index_rejects_keyword_references_outside_the_chapter(self):
-        payload = self.build().model_dump(mode="json")
-        payload["chapters"][0]["keywords"][0]["chunk_ids"] = ["invoice"]
-        with self.assertRaisesRegex(ValueError, "members of its chapter"):
-            ChapterIndex.model_validate(payload)
+    def test_exact_quote_and_verifier_rejection_require_regeneration(self):
+        self.provider.overrides["summary"] = [json.dumps({
+            "title": "Unfounded", "claims": [{"text": "No failures", "evidence": [
+                {"chunk_id": "result", "quote": "Fifty cycles"},
+            ]}],
+        })]
+        self.provider.overrides["verification"] = ['{"title_supported": true, "unsupported_claims": [1]}']
+        self.build()
+        requests = self.provider.requests["summary"]
+        self.assertIn("requires a verbatim quote", requests[1].prompt)
+        self.assertIn("verification rejected", requests[2].prompt)
+        self.assertEqual(self.provider.events["verification"], 3)
 
-    def test_search_rejects_a_different_embedding_model_and_dimension(self):
-        index = self.build()
-        with self.assertRaisesRegex(ValueError, "same model"):
-            index.search_summaries((0, 1, 0.17), embedding_model="another-encoder", limit=1)
-        with self.assertRaisesRegex(ValueError, "same dimension"):
-            index.search_summaries((0, 1), embedding_model="test-encoder", limit=1)
-
-    def test_invalid_summary_fails_before_embedding_or_index_creation(self):
-        self.responses = iter([{"title": "Durability"}])
-        with self.assertRaisesRegex(ValueError, "chapter 1"):
+    def test_checkpoint_retains_finished_topics_and_verified_stages(self):
+        self.provider.overrides["keywords"] = [
+            '{"keywords": ["stress test"]}', *(['{"keywords": ["VAT", "vat"]}'] * SETTINGS.max_attempts),
+        ]
+        with self.assertRaisesRegex(ValueError, "topic 2, section 1"):
             self.build()
-        self.assertEqual(self.embedding_batches, [])
+        self.assertIn("topic:1", self.rows())
+        self.assertTrue(any(key.startswith("topic:2:section:1") and key.endswith(":verified") for key in self.rows()))
+        self.assertEqual(self.provider.events["summary"], 2)
+        resumed = self.build()
+        self.assertEqual(self.provider.events["summary"], 2)
+        self.assertEqual(self.provider.events["verification"], 2)
+        self.assertEqual(len(resumed.topics), 2)
+        with self.assertRaisesRegex(ValueError, "different build"):
+            self.build(SETTINGS.model_copy(update={"keyword_limit": 3}))
 
-    def test_invalid_keyword_limit_fails_before_embedding(self):
-        self.responses = iter([RESPONSES[0], {"keywords": ["one", "two", "three"]}])
-        with self.assertRaisesRegex(ValueError, "exceeds the requested limit"):
-            self.build()
-        self.assertEqual(self.embedding_batches, [])
+    def test_long_topics_use_bounded_sections(self):
+        passages = tuple(
+            Passage(chunk_id=str(i), text="The sample completed the test. " + ("source " * 25) + str(i), embedding=(1, 0, 0))
+            for i in range(5)
+        )
+        settings = SETTINGS.model_copy(update={"context_window": 240, "max_output_tokens": 45})
+        index = build_index(
+            passages, document=DOCUMENT, settings=settings, runtime=self.provider.runtime(), checkpoint=self.checkpoint,
+        )
+        self.assertEqual(len(index.topics), 1)
+        self.assertGreater(len(index.topics[0].sections), 1)
+        self.assertEqual(index.topics[0].chunk_ids, tuple(str(i) for i in range(5)))
+        for requests in self.provider.requests.values():
+            for request in requests:
+                self.assertLessEqual(self.provider.count(request) + request.max_output_tokens, 240)
 
-    def test_mismatched_embedding_dimension_fails_before_returning_an_index(self):
-        def wrong_embed(texts):
-            return [(1, 0) for _ in texts]
-
-        with self.assertRaisesRegex(ValueError, "source embedding dimension"):
-            build_index(
-                PASSAGES, document=DOCUMENT, settings=SETTINGS, embedding_model="test-encoder",
-                generate=self.generate, embed=wrong_embed,
-            )
-
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_an_individually_oversized_source_never_calls_generation(self):
+        settings = SETTINGS.model_copy(update={"context_window": 80, "max_output_tokens": 25})
+        with self.assertRaisesRegex(ValueError, "split it before indexing"):
+            self.build(settings)
+        self.assertEqual(self.provider.events, {})

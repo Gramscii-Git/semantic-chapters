@@ -1,14 +1,21 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "gramscii-semantic-chapters"
-version = "0.2.0"
-description = "Group document passages and search their summaries with source traceability."
+version = "0.3.0"
+description = "Group document passages and search verified summaries with source traceability."
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = ["numpy>=1.26", "pydantic>=2.7,<3", "scipy>=1.11"]
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{name = "Gramscii"}]
+dependencies = ["filelock>=3.13", "numpy>=1.26", "pydantic>=2.7,<3", "scipy>=1.11"]
+
+[project.urls]
+Repository = "https://github.com/Gramscii-Git/semantic-chapters"
+Issues = "https://github.com/Gramscii-Git/semantic-chapters/issues"
 
 [project.scripts]
 semantic-chapters = "semantic_chapters.__main__:main"

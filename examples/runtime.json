@@ -1,0 +1,17 @@
+{
+  "generation": {
+    "model": "generation-model",
+    "url": "http://127.0.0.1:8000/v1/chat/completions",
+    "tokenize_url": "http://127.0.0.1:8000/tokenize"
+  },
+  "verification": {
+    "model": "verification-model",
+    "url": "http://127.0.0.1:8001/v1/chat/completions",
+    "tokenize_url": "http://127.0.0.1:8001/tokenize"
+  },
+  "embeddings": {
+    "model": "embedding-model",
+    "url": "http://127.0.0.1:8002/v1/embeddings",
+    "tokenize_url": "http://127.0.0.1:8002/tokenize"
+  }
+}

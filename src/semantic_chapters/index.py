@@ -1,17 +1,34 @@
-"""Validate and search a document's saved chapter summaries."""
+"""Validate and search a document's saved topic summaries."""
 
 from typing import Annotated, Self
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    model_validator,
+)
 
-from .clustering import _unit_vectors
+from .clustering import unit_vectors
 
-Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+Text = Annotated[str, StringConstraints(strict=True, strip_whitespace=True, min_length=1)]
 Positive = Annotated[int, Field(gt=0, strict=True)]
 Component = Annotated[float, Field(strict=True, allow_inf_nan=False)]
+Similarity = Annotated[Component, Field(ge=-1, le=1)]
 Embedding = Annotated[tuple[Component, ...], Field(min_length=1)]
-ChunkIds = Annotated[tuple[Text, ...], Field(min_length=1)]
+
+
+def _opaque_id(value: str) -> str:
+    if not value.strip():
+        raise ValueError("ID must contain a nonwhitespace character")
+    return value
+
+
+OpaqueID = Annotated[str, StringConstraints(strict=True), AfterValidator(_opaque_id)]
+ChunkIds = Annotated[tuple[OpaqueID, ...], Field(min_length=1)]
 
 
 class Record(BaseModel):
@@ -19,91 +36,159 @@ class Record(BaseModel):
 
 
 class Document(Record):
-    document_id: Text
+    document_id: OpaqueID
     source_language: Text
     output_language: Text
     document_category: Text
 
 
 class Passage(Record):
-    chunk_id: Text
-    text: Text
+    chunk_id: OpaqueID
+    text: Annotated[str, StringConstraints(strict=True), AfterValidator(_opaque_id)]
     embedding: Embedding
 
 
 class IndexSettings(Record):
-    chapter_count: Positive
-    min_size: Positive
-    max_size: Positive
+    max_topics: Positive
     keyword_limit: Positive
     chunks_per_keyword: Positive
+    max_attempts: Positive
+    context_window: Positive
+    max_output_tokens: Positive
+    embedding_context_window: Positive
+    min_size: Positive | None = None
+    max_size: Positive | None = None
+
+    @model_validator(mode="after")
+    def check_limits(self) -> Self:
+        if 2 * self.max_output_tokens >= self.context_window:
+            raise ValueError("context_window must leave room for source text and both verification token reserves")
+        return self
+
+
+class Evidence(Record):
+    chunk_id: OpaqueID
+    quote: Annotated[str, StringConstraints(strict=True), AfterValidator(_opaque_id)]
+
+
+class Claim(Record):
+    text: Text
+    evidence: Annotated[tuple[Evidence, ...], Field(min_length=1)]
+
+
+class GroundedSummary(Record):
+    title: Text
+    claims: Annotated[tuple[Claim, ...], Field(min_length=1)]
 
 
 class Keyword(Record):
     text: Text
-    embedding: Embedding
     chunk_ids: ChunkIds
 
 
-class Chapter(Record):
-    number: Positive
-    title: Text
-    summary: Text
+class Section(Record):
+    summary: GroundedSummary
     embedding: Embedding
     chunk_ids: ChunkIds
     keywords: Annotated[tuple[Keyword, ...], Field(min_length=1)]
 
 
+class Topic(Record):
+    number: Positive
+    title: Text
+    chunk_ids: ChunkIds
+    sections: Annotated[tuple[Section, ...], Field(min_length=1)]
+
+    @property
+    def summary(self) -> str:
+        return " ".join(dict.fromkeys(
+            claim.text for section in self.sections for claim in section.summary.claims
+        ))
+
+
+class Reassignment(Record):
+    chunk_id: OpaqueID
+    from_topic: Positive
+    to_topic: Positive
+
+
 class SummaryMatch(Record):
-    chapter: Chapter
-    score: Component
+    topic: Topic
+    score: Similarity
 
 
-class ChapterIndex(Record):
-    """JSON-serializable summaries and their original chunk memberships."""
+class TopicIndex(Record):
+    """JSON-serializable topics, evidence, and source memberships."""
 
     document: Document
     embedding_model: Text
-    chapters: Annotated[tuple[Chapter, ...], Field(min_length=1)]
+    generation_model: Text
+    verification_model: Text
+    silhouette: Similarity
+    reassignments: tuple[Reassignment, ...]
+    topics: Annotated[tuple[Topic, ...], Field(min_length=1)]
 
     @model_validator(mode="after")
     def check_membership(self) -> Self:
-        chunk_ids = set()
-        dimension = len(self.chapters[0].embedding)
-        for number, chapter in enumerate(self.chapters, start=1):
-            if chapter.number != number:
-                raise ValueError("chapter numbers must follow document order")
+        membership = {}
+        dimension = len(self.topics[0].sections[0].embedding)
+        for number, topic in enumerate(self.topics, start=1):
+            if topic.number != number or topic.title not in {section.summary.title for section in topic.sections}:
+                raise ValueError("topic number or representative title is inconsistent")
+            if tuple(item for section in topic.sections for item in section.chunk_ids) != topic.chunk_ids:
+                raise ValueError("sections must cover exactly the topic's chunks in order")
+            for item in topic.chunk_ids:
+                if item in membership:
+                    raise ValueError("each chunk ID must belong to exactly one section")
+                membership[item] = number
+            for section in topic.sections:
+                _check_section(section, dimension)
 
-            member_ids = set(chapter.chunk_ids)
-            if len(member_ids) != len(chapter.chunk_ids) or chunk_ids & member_ids:
-                raise ValueError("each chunk ID must belong to exactly one chapter")
-            chunk_ids.update(member_ids)
-
-            terms = [keyword.text.casefold() for keyword in chapter.keywords]
-            if len(set(terms)) != len(terms):
-                raise ValueError("keyword terms must be unique within a chapter")
-            for keyword in chapter.keywords:
-                refs = set(keyword.chunk_ids)
-                if len(refs) != len(keyword.chunk_ids) or not refs <= member_ids:
-                    raise ValueError("keyword chunk IDs must be unique members of its chapter")
-            vectors = [chapter.embedding, *(keyword.embedding for keyword in chapter.keywords)]
-            if any(len(vector) != dimension or not any(vector) for vector in vectors):
-                raise ValueError("summary and keyword embeddings must be nonzero and share one dimension")
+        changed = set()
+        for change in self.reassignments:
+            if (
+                change.chunk_id in changed or membership.get(change.chunk_id) != change.to_topic
+                or change.from_topic == change.to_topic or change.from_topic > len(self.topics)
+            ):
+                raise ValueError("invalid topic reassignment")
+            changed.add(change.chunk_id)
         return self
 
     def search_summaries(
-        self, query_embedding: Embedding, *, embedding_model: str, limit: int,
+        self, query_embedding: Embedding, *, embedding_model: str, limit: int, min_score: float,
     ) -> list[SummaryMatch]:
-        """Rank chapter summaries and return their original chunk IDs."""
-        if embedding_model != self.embedding_model:
-            raise ValueError("query and chapter embeddings must use the same model")
+        """Rank enriched summary vectors and return topics above the caller's floor."""
+        if not isinstance(embedding_model, str) or embedding_model.strip() != self.embedding_model:
+            raise ValueError("query and topic embeddings must use the same model")
         if type(limit) is not int or limit < 1:
             raise ValueError("limit must be a positive integer")
-        if len(query_embedding) != len(self.chapters[0].embedding):
-            raise ValueError("query and chapter embeddings must have the same dimension")
+        if isinstance(min_score, bool) or not -1 <= min_score <= 1:
+            raise ValueError("min_score must be between -1 and 1")
+        if len(query_embedding) != len(self.topics[0].sections[0].embedding):
+            raise ValueError("query and topic embeddings must have the same dimension")
 
-        query = _unit_vectors([query_embedding], 1)[0]
-        summaries = _unit_vectors([chapter.embedding for chapter in self.chapters], len(self.chapters))
-        scores = np.clip(summaries @ query, -1.0, 1.0)
-        order = np.argsort(-scores, kind="stable")[:limit]
-        return [SummaryMatch(chapter=self.chapters[i], score=float(scores[i])) for i in order]
+        query = unit_vectors([query_embedding], 1)[0]
+        scores = []
+        for topic in self.topics:
+            vectors = unit_vectors([section.embedding for section in topic.sections], len(topic.sections))
+            scores.append(float(np.clip((vectors @ query).max(), -1.0, 1.0)))
+        order = np.argsort(-np.asarray(scores), kind="stable")
+        return [
+            SummaryMatch(topic=self.topics[i], score=scores[i])
+            for i in order[:limit] if scores[i] >= min_score
+        ]
+
+
+def _check_section(section: Section, dimension: int) -> None:
+    member_ids = set(section.chunk_ids)
+    terms = [keyword.text.casefold() for keyword in section.keywords]
+    if len(set(terms)) != len(terms):
+        raise ValueError("keyword terms must be unique within a section")
+    if any(evidence.chunk_id not in member_ids for claim in section.summary.claims for evidence in claim.evidence):
+        raise ValueError("summary evidence must reference chunks in its section")
+    for keyword in section.keywords:
+        refs = set(keyword.chunk_ids)
+        if len(refs) != len(keyword.chunk_ids) or not refs <= member_ids:
+            raise ValueError("keyword chunk IDs must be unique members of its section")
+    if len(section.embedding) != dimension or not any(section.embedding):
+        raise ValueError("summary embeddings must be nonzero and share one dimension")

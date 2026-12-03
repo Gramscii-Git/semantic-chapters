@@ -1,1 +1,1 @@
-include examples/passages.json
+include examples/*.json

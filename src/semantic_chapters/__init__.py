@@ -1,7 +1,11 @@
-"""Group and index document passages from their embeddings."""
+"""Group, summarize, verify, and search document topics."""
 
 from .build import build_index
 from .clustering import group_passages
-from .index import ChapterIndex, Document, IndexSettings, Passage
+from .generation import GenerationRequest, Runtime
+from .index import Document, IndexSettings, Passage, TopicIndex
 
-__all__ = ["ChapterIndex", "Document", "IndexSettings", "Passage", "build_index", "group_passages"]
+__all__ = [
+    "Document", "GenerationRequest", "IndexSettings", "Passage", "Runtime", "TopicIndex",
+    "build_index", "group_passages",
+]

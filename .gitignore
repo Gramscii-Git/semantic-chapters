@@ -5,3 +5,5 @@ __pycache__/
 .ruff_cache/
 build/
 dist/
+*.sqlite
+*.sqlite.lock

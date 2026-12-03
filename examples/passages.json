@@ -1,11 +1,9 @@
 {
-  "chapter_count": 2,
-  "min_size": 2,
-  "max_size": 2,
+  "max_topics": 3,
   "passages": [
-    {"id": "test-method", "embedding": [1.0, 0.02]},
-    {"id": "billing-period", "embedding": [0.02, 1.0]},
-    {"id": "test-results", "embedding": [0.98, 0.08]},
-    {"id": "billing-total", "embedding": [0.10, 0.96]}
+    {"chunk_id": "test-method", "text": "The samples underwent 40 cycles.", "embedding": [1.0, 0.02]},
+    {"chunk_id": "billing-period", "text": "The invoice covers April.", "embedding": [0.02, 1.0]},
+    {"chunk_id": "test-results", "text": "All samples completed the cycles.", "embedding": [0.98, 0.08]},
+    {"chunk_id": "billing-total", "text": "The invoice total includes VAT.", "embedding": [0.10, 0.96]}
   ]
 }
