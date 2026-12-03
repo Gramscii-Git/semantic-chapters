@@ -58,8 +58,6 @@ python -m pip install -e .
 python -m unittest discover -s tests -v
 ```
 
-GitHub Actions builds the distribution, installs its wheel, and runs lint and tests on Python 3.11 and 3.13.
-
 ## License
 
 [MIT](LICENSE)
