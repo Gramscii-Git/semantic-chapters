@@ -51,6 +51,20 @@ for match in index.search_summaries(
 
 The `Runtime` contract accepts generation, embedding and token counting functions. Generation receives the JSON schema and output token allowance in `GenerationRequest`. Input token counting includes the request's model-specific chat template and schema handling. Fetch and cite original passages using the returned chunk IDs.
 
+## Indexing cost
+
+Clustering uses cosine similarity over the embeddings already computed for the chunks. The language model runs on the resulting topic sections. Each section typically takes three generative requests. One produces the title and claims, one verifies them against excerpts, and one extracts keywords. Long topics can span several sections, and verification batches or retries can add requests. Embedding and token counting have their own cost. For example, 1,000 chunks grouped into 20 single-section topics would take 60 generative requests if every stage fits and succeeds on the first attempt.
+
+The standard Microsoft GraphRAG indexing pipeline uses an LLM to extract entities and relationships from each text unit, then summarizes graph descriptions and communities. FastGraphRAG uses linguistic methods for extraction and still generates community reports. Semantic Chapters produces a topic index for passage retrieval. Grouping and summaries can miss relevant details, so the index keeps the original chunk IDs and cited excerpts. Measure input and output tokens as well as request counts to compare the cost of indexing the same corpus. [Microsoft GraphRAG indexing methods](https://microsoft.github.io/graphrag/index/methods/)
+
+## Integrate with hybrid retrieval
+
+The built-in search ranks enriched summary embeddings by cosine similarity and returns topics with their original chunk IDs. A chat application can show the topic titles as selectable search scopes. Selecting a topic supplies its chunk IDs as an allowlist for the application's passage search, within the user's existing access permissions.
+
+A host application can also index topic summaries as the first stage of a hybrid search. Apply metadata and access filters, search by meaning and with BM25, fuse the scores, and rerank the summary candidates. A second query variant and a starting fusion weight of 70% vector and 30% BM25 are configurable choices for that host. Expand the selected summaries to their chunk IDs, then retrieve and rank the original passages for the answer and citations.
+
+A compact summary index can narrow the candidate set. Compare recall of the original evidence, answer quality, and query latency against direct chunk retrieval before claiming an improvement. Include questions whose answers are small details that a summary may omit.
+
 ## Development
 
 ```sh
