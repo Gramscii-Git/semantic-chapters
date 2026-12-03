@@ -63,7 +63,7 @@ The built-in search ranks enriched summary embeddings by cosine similarity and r
 
 A host application can also index topic summaries as the first stage of a hybrid search. Apply metadata and access filters, search by meaning and with BM25, fuse the scores, and rerank the summary candidates. A second query variant and a starting fusion weight of 70% vector and 30% BM25 are configurable choices for that host. Expand the selected summaries to their chunk IDs, then retrieve and rank the original passages for the answer and citations.
 
-A compact summary index can narrow the candidate set. Embedding-based clustering can group unrelated passages or split related ones. A model-generated summary can omit or misstate a detail. Review topic assignments on representative documents, then tune the minimum cosine score (`min_score`) using questions with known supporting chunks. Compare how often the search finds those chunks, along with answer quality and query latency, against direct chunk retrieval.
+A compact summary index can narrow the candidate set. LLMs can make mistakes, and embedding-based clustering can put passages in the wrong group. That's why you should test the groups and tune similarity thresholds on real documents. To calibrate the minimum cosine score (`min_score`), use questions with known supporting chunks and compare evidence recall, answer quality and query latency against direct chunk retrieval.
 
 ## Development
 
