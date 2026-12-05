@@ -11,20 +11,22 @@ Semantic Chapters groups document passages by embedding similarity, verifies sum
 pip install gramscii-semantic-chapters
 ```
 
-From a repository checkout, try the included sample.
+The examples are available from the repository. Download [passages.json](https://raw.githubusercontent.com/Gramscii-Git/semantic-chapters/main/examples/passages.json) into your working directory and run:
 
 ```sh
-semantic-chapters group examples/passages.json
+semantic-chapters group passages.json
 ```
 
 The grouping command uses prepared embeddings and runs locally. It evaluates feasible topic counts up to `max_topics` using cosine silhouette. It prefers the smaller count on ties. The single-topic and all-singleton partitions have a neutral score of zero. The optional `min_size` and `max_size` constrain sizes and report each changed chunk assignment. The score describes the partition before rebalancing. Grouping uses quadratic memory in the number of passages.
 
 ## Build and search from the terminal
 
-Prepare a JSON file with the document metadata, settings, chunk IDs, passage text, and embeddings. Use [the sample build input](examples/build.json) for the shape. Configure the generation, verification, and embedding endpoints with [the sample runtime file](examples/runtime.json). The CLI uses vLLM-compatible chat completions with JSON schema, embeddings, and tokenization endpoints. Set the model names and endpoints for your deployment. If an endpoint requires authentication, set `token_env` to the name of the environment variable containing its bearer credential.
+Prepare a JSON file with the document metadata, settings, chunk IDs, passage text, and embeddings. Use [the sample build input](https://raw.githubusercontent.com/Gramscii-Git/semantic-chapters/main/examples/build.json) for the shape. Configure the generation, verification, and embedding endpoints with [the sample runtime file](https://raw.githubusercontent.com/Gramscii-Git/semantic-chapters/main/examples/runtime.json). The CLI uses vLLM-compatible chat completions with JSON schema, embeddings, and tokenization endpoints. Set the model names and endpoints for your deployment. If an endpoint requires authentication, set `token_env` to the name of the environment variable containing its bearer credential.
+
+Save the downloaded samples as `build.json` and `runtime.json` in your working directory, then run:
 
 ```sh
-semantic-chapters build examples/build.json --runtime runtime.json \
+semantic-chapters build build.json --runtime runtime.json \
   --checkpoint report.sqlite --output report-topics.json
 semantic-chapters search report-topics.json "Did the sample complete the test?" \
   --runtime runtime.json --limit 3 --min-score 0.4
