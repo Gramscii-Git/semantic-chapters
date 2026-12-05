@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gramscii-semantic-chapters"
-version = "0.3.0"
+version = "0.3.1"
 description = "Group document passages and search verified summaries with source traceability."
 readme = "README.md"
 requires-python = ">=3.11"
