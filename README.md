@@ -1,11 +1,19 @@
 # Semantic Chapters
 
+[![PyPI version](https://img.shields.io/pypi/v/gramscii-semantic-chapters)](https://pypi.org/project/gramscii-semantic-chapters/)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue)](https://pypi.org/project/gramscii-semantic-chapters/)
+
 Semantic Chapters groups document passages by embedding similarity, verifies summaries against quoted source passages, and builds an index for finding the original chunk IDs. Groups represent topics. Related passages can come from different pages.
 
 ## Install
 
 ```sh
-python -m pip install .
+pip install gramscii-semantic-chapters
+```
+
+From a repository checkout, try the included sample.
+
+```sh
 semantic-chapters group examples/passages.json
 ```
 
