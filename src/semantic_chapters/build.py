@@ -41,6 +41,7 @@ from .index import (
 )
 
 _HYPHENATION = re.compile(r"-[^\S\n]*\n\s*(?=(\d)?)")  # a hyphen that ends a line, and the digit after it if any
+_SET_APART = re.compile(r"-\s+(?=\d)")  # a minus sign or a range's dash with spaces before its digit
 _WORD_HYPHEN = re.compile(r"-(?!\d)")  # a hyphen or dash, unless it is a minus sign or joins a digit
 
 
@@ -70,7 +71,7 @@ def _comparable(text: str) -> str:
         elif kind != "Cf":
             marks.append('"' if kind in ("Pi", "Pf") or char in "'\"" else char)
     joined = _HYPHENATION.sub(lambda line_end: "-" if line_end[1] else "", "".join(marks))
-    return " ".join(_WORD_HYPHEN.sub("", joined).split())
+    return " ".join(_WORD_HYPHEN.sub("", _SET_APART.sub("-", joined)).split())
 
 
 def _numbered(numbers: list[int], one: str, many: str) -> str:

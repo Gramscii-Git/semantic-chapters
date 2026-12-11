@@ -182,7 +182,7 @@ class TopicIndexTest(unittest.TestCase):
         passages = (Passage(
             chunk_id="pdf", embedding=(1, 0, 0),
             text="The sample\nwithstood \u201cforty\u201d cy\u00adcles at 20 \u2103 under cognitive\u00adonly\nsupport, as identi-\nfied"
-                 " in 2000\u20132025 against COVID-\n19, with a change of \u22125% in strength and -3% in mass.",
+                 " in 2000\u20132025 against COVID-\n19, with a change of \u22125% in strength and -3% in mass, - 2% in size.",
         ),)
         claims = [
             ('The sample withstood "forty" cycles at 20 \u00b0C under cognitive-only support, as identified', True),
@@ -190,6 +190,9 @@ class TopicIndexTest(unittest.TestCase):
             ("with a change of 5% in strength", False),
             ("in strength and -3% in mass", True),
             ("in strength and 3% in mass", False),
+            ("in mass, 2% in size", False),
+            ("in mass, -2% in size", True),
+            ("in mass, \u2212 2% in size", True),
         ]
         for quote, matches in claims:
             with self.subTest(quote=quote):
