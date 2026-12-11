@@ -21,7 +21,7 @@ The grouping command uses prepared embeddings and runs locally. It evaluates fea
 
 Each chunk is summarized in exactly one topic. A topic's `shared_chunk_ids` lists the chunks of other topics that lie, on average, at least as close to it as to the other members of their own topic: a passage between two themes, or one moved by the size limits, is found from both.
 
-Topics are cut from a Ward hierarchy over the unit vectors, at the number of topics, up to `max_topics`, with the best cosine silhouette. Ward joins the two groups whose union stays most compact, so one outlying passage, such as a page of affiliations, does not hold a cut of its own while the rest stays one topic. When a document's themes lie close together the silhouette stays low and its best count can move with `max_topics`: on Wikipedia's article on Italy, cut into 74 passages, it chose 8 topics under `max_topics` 8 and 2 under `max_topics` 6. Check the groups of your own documents, and set `min_size` and `max_size` when sizes matter.
+Topics are cut from a Ward hierarchy over the unit vectors, at the number of topics, up to `max_topics`, with the best cosine silhouette. Ward joins the two groups whose union stays most compact, so one outlying passage, such as a page of affiliations, does not hold a cut of its own while the rest stays one topic. When a document's themes lie close together the silhouette stays low and its best count can move with `max_topics`: on Wikipedia's article on Italy, cut into 74 passages, it chose 8 topics under `max_topics` 8 and 2 under `max_topics` 6. The build command reports the partition's `silhouette` and `topics_at_limit`, true when the count equals `max_topics`: a low silhouette at the limit means the limit chose the count, not the document. A passage far from all the others can still stand alone when the themes are weak: remove front and back matter, such as affiliations and references, before grouping. Check the groups of your own documents, and set `min_size` and `max_size` when sizes matter.
 
 ## Build and search from the terminal
 
@@ -62,7 +62,7 @@ Each successful verified summary, keyword extraction, section, and topic is pers
 
 ## A real example
 
-Wikipedia's article [Italy](https://en.wikipedia.org/w/index.php?title=Italy&oldid=1390298233) (revision of 8 December 2026, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)), its body without notes and references, is cut into 74 passages that never cross a top-level heading. With plain EmbeddingGemma vectors from llama-server (mean pooling, no task prompt), `max_topics` 8, and Qwen4-35B-A3B (UD-Q4_K_XL, with a multilingual adapter) writing and verifying the summaries through llama.cpp on a Mac, the index holds eight topics, all 16 sections verified:
+Wikipedia's article [Italy](https://en.wikipedia.org/w/index.php?title=Italy&oldid=1390298233) (revision of 8 December 2026, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)), its body without notes and references, is cut into 74 passages that never cross a top-level heading. With plain EmbeddingGemma vectors from llama-server (mean pooling, no task prompt), and Qwen4-35B-A3B (UD-Q4_K_XL, with a multilingual adapter) writing and verifying the summaries through llama.cpp on a Mac, the index holds eight topics, all 16 sections verified. We asked for at most 8 (`max_topics` 8): the silhouette is 0.093 and the count is at the limit, so the limit chose it; under `max_topics` 6 the same passages give two topics.
 
 | Topic | Title | Passages | Sections |
 |---|---|---|---|
@@ -75,11 +75,11 @@ Wikipedia's article [Italy](https://en.wikipedia.org/w/index.php?title=Italy&old
 | 7 | Facts About Italy's Geography, Demographics, Languages, and Culture | 10 | 2 |
 | 8 | Italy's Contributions to Theatre, Music, Fashion, Cinema, and Cuisine | 11 | 2 |
 
-The article's own headings are History, Geography, Politics, Economy, Demographics and Culture. The topics follow them without being told them, and split the longest: history before and after the eighteenth century, culture as arts and thought apart from stage, food and sport. They also cross them where the text does: topic 2 joins politics and economy, and topic 4 opens with the Renaissance city-states of the History heading. The sections of topics 4 and 8, with their chunks and keywords:
+The article's own headings are History, Geography, Politics, Economy, Demographics and Culture. The topics follow them without being told them, and split the longest: history before and after the eighteenth century, culture as arts and thought apart from stage, food and sport. They also cross them where the text does: topic 2 joins politics and economy, and topic 4 opens with the Renaissance city-states of the History heading. The sections of topics 4 and 8, with their chunks and keywords; a section holds its topic's chunks in document order, not always a continuous run:
 
 | Chunks | Section title | Keywords |
 |---|---|---|
-| p007 to p055 | Italy's Historical Role in European Politics, Culture, and Exploration | Italian city-states; Renaissance Italy; Italian maritime republics |
+| p007 to p010, p055 | Italy's Historical Role in European Politics, Culture, and Exploration | Italian city-states; Renaissance Italy; Italian maritime republics |
 | p056 to p061 | Key Facts from Italian Architecture, Visual Arts, Literature, and Philosophy | Filippo Brunelleschi dome Florence Cathedral; Dante Alighieri Divine Comedy Italian literature |
 | p062 | Italian Philosophy and Theatre: Key Movements, Figures, and Historical Development | Italian philosophy; Italian theatre history; Maria Montessori philosophy of education |
 | p063 to p068 | Italy's Contributions to Theatre, Music, Fashion, Cinema, and Cuisine | commedia dell'arte; Italian opera origins; Italian neorealism cinema |

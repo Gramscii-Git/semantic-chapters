@@ -90,7 +90,9 @@ def _build(args) -> None:
     )
     _write_index(args.output, index)
     unverified = sum(section.summary is None for topic in index.topics for section in topic.sections)
-    print(json.dumps({"index": str(args.output), "topics": len(index.topics),
+    # a low silhouette with topics_at_limit means the count came from max_topics rather than from the document
+    print(json.dumps({"index": str(args.output), "topics": len(index.topics), "silhouette": index.silhouette,
+                      "topics_at_limit": len(index.topics) == request.settings.max_topics,
                       "reassignments": len(index.reassignments), "unverified_sections": unverified}))
 
 
