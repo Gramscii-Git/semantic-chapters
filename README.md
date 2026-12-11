@@ -54,11 +54,39 @@ Use the same embedding space for input passages and search queries. Search ranks
 
 The pipeline counts input tokens and reserves completion tokens before every generation request. Set the shared context window no higher than the smaller chat model context. Verification batching reserves room for both the candidate and the verdict. A large topic is summarized in multiple source batches. Each batch is the longest run of chunks that fits, found by doubling and then halving its length, so a batch of n chunks takes about 2 log2(n) token counts. A chunk that cannot fit on its own produces an explicit error and should be split before indexing.
 
-The build checks that each cited quote occurs verbatim in its source chunk and sends the title and claims to a separate verification call. Quote and chunk are compared after Unicode compatibility normalization, with every quotation mark in one form, without hyphens, dashes and soft hyphens unless a digit follows (a minus sign stays, joined to its digit, and so does the dash of a range, as one form), without invisible formatting characters, without the line break that follows a hyphen, and with each other run of whitespace read as one space: a quote of PDF text whose line break came back as a space, or whose hyphenated word came back whole, still matches. A quote needs at least `min_quote_length` characters (16 by default), unless it is its whole chunk. The feedback for a rejected summary names every claim whose quote failed. The verifier checks whether the evidence supports the claims in context. Verification is model-assisted and its accuracy depends on the models and documents. On the 38-page article above, Qwen3-4B summarizing sections of 8 to 15 passages matched 61 of 98 quotes; every answer held some invented quotes, so no section passed whole. Qwen3.8-27B, with `max_output_tokens` 4096 in a 10240-token context, verified 23 of 25 sections and 178 claims. Choose the generation model on your own documents.
+The build checks that each cited quote occurs verbatim in its source chunk and sends the title and claims to a separate verification call. Quote and chunk are compared after Unicode compatibility normalization, with every quotation mark in one form, without hyphens, dashes and soft hyphens unless a digit follows (a minus sign stays, joined to its digit, and so does the dash of a range, as one form), without invisible formatting characters, without the line break that follows a hyphen, and with each other run of whitespace read as one space: a quote of PDF text whose line break came back as a space, or whose hyphenated word came back whole, still matches. A quote needs at least `min_quote_length` characters (16 by default), unless it is its whole chunk. The feedback for a rejected summary names every claim whose quote failed. The verifier checks whether the evidence supports the claims in context. Verification is model-assisted and its accuracy depends on the models and documents. On the 38-page article above, Qwen3-4B summarizing sections of 8 to 15 passages matched 61 of 98 quotes; every answer held some invented quotes, so no section passed whole. Qwen3.8-27B, with `max_output_tokens` 4096 in a 10240-token context, verified 23 of 25 sections and 178 claims, and a second run on the same checkpoint verified one more. Choose the generation model on your own documents.
 
-A section whose summary fails its checks `max_attempts` times stops the build (`"unverified": "stop"`, the default). With `"unverified": "mark"` in the settings the build goes on: that section keeps its chunk IDs, holds no summary or keywords, states why in `unverified`, and is found by the mean of its chunks' embeddings. A topic none of whose sections could be verified has no title. The build command reports the number of `unverified_sections`.
+A section whose summary fails its checks `max_attempts` times stops the build (`"unverified": "stop"`, the default). With `"unverified": "mark"` in the settings the build goes on: that section keeps its chunk IDs, holds no summary or keywords, states why in `unverified`, and is found by the mean of its chunks' embeddings. A topic takes the title of its verified section whose passages point, on average, closest to the topic's own (by cosine, so a section of one passage has no head start); a topic none of whose sections could be verified has no title. The build command reports the number of `unverified_sections`.
 
 Each successful verified summary, keyword extraction, section, and topic is persisted in the checkpoint database. Rerun with the same input, settings, model identifiers and checkpoint to continue. The build rejects a checkpoint for a different configuration. Model responses that violate the schema or grounding checks get up to the configured `max_attempts`. An answer cut off at the output limit, or one that is not complete JSON, is asked again with fewer and shorter items. A provider that checks answers against the schema itself, such as Regolo, refuses a cut-off answer with an error instead: the build stops with the provider's reason, the checkpoint keeps what was verified, and `max_output_tokens` needs more room. A fenced JSON response is accepted when its contents match the schema. Exhausted retries report the failed step. The final index is written atomically after all topics complete.
+
+## A real example
+
+[Emotional Artificial Intelligence in Education: A Systematic Review and Meta-Analysis](https://doi.org/10.1007/s10648-025-10086-4) (Zhang, Liu, Jiang, Chen, Wang and Paas, Educational Psychology Review 37:106, 2025, CC BY 4.0) is 38 pages, cut into 74 passages. With EmbeddingGemma for the embeddings and Qwen3.8-27B writing and verifying the summaries, the index holds two topics:
+
+| Topic | Title | Passages | Sections |
+|---|---|---|---|
+| 1 | Meta-Analysis of AI-Integrated Cognitive and Emotional Support in Education | 73 | 24, 23 verified |
+| 2 | Institutional Affiliations of Authors in a Scientific Meta-Analysis | 1 | 1, verified |
+
+The first sections of topic 1, with their chunks and keywords:
+
+| Chunks | Section title | Keywords |
+|---|---|---|
+| p000 to p002 | Meta-analysis of Emotional AI Interventions on Cognitive and Affective Outcomes in Education | emotional AI interventions; knowledge acquisition effect size; Egger's test asymmetry |
+| p003 to p007 | Classification and Outcomes of AI-Based Learning Support in Education | AI-based learning support; adaptive learning system; intelligent personal assistants |
+| p008 to p011 | Methodological Scope and Research Objectives of a Meta-Analysis on Emotional AI in Education | meta-analysis effect size; integrated support vs emotional-only support |
+
+A section's summary is its title and a list of claims, 187 in this index, each resting on a verbatim quote of the chunk it names. Two claims of the first section:
+
+```json
+{"text": "Integrated cognitive and emotional support produced a large effect on knowledge acquisition (g = 0.88, 95% CI [0.36, 1.40]).",
+ "evidence": [{"chunk_id": "p000", "quote": "Integrated cognitive and emotional support showed a large effect on knowledge acquisition (g = 0.88, 95%\nCI [0.36, 1.40])"}]}
+{"text": "Evidence for emotional-only support is limited to two studies.",
+ "evidence": [{"chunk_id": "p001", "quote": "Evidence for emotional-only support is limited (two studies)."}]}
+```
+
+Topic 1 is one topic for almost the whole article: the grouping set apart only the affiliations, as described above. The claims are the index's material, not prose: an application writes its answer from the claims a search returns, with their chunk IDs as sources.
 
 ## Python API
 
