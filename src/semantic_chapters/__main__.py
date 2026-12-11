@@ -12,8 +12,8 @@ from pydantic import Field
 
 from .build import build_index
 from .clustering import group_passages, unit_vectors
+from .endpoints import RuntimeSettings, http_runtime
 from .index import Document, IndexSettings, Passage, Record, TopicIndex
-from .vllm import VllmSettings, vllm_runtime
 
 
 class BuildInput(Record):
@@ -70,7 +70,8 @@ def _group(path: Path) -> None:
         [item["chunk_id"] for item in passages], [item["embedding"] for item in passages],
         max_topics=payload["max_topics"], min_size=payload.get("min_size"), max_size=payload.get("max_size"),
     )
-    print(json.dumps({"topics": result.groups, "silhouette": result.silhouette, "reassignments": result.reassignments}))
+    print(json.dumps({"topics": result.groups, "silhouette": result.silhouette, "reassignments": result.reassignments,
+                      "shared": result.shared}))
 
 
 def _build(args) -> None:
@@ -78,8 +79,8 @@ def _build(args) -> None:
     if len(paths) != 4:
         raise ValueError("input, runtime, checkpoint, and output must use distinct paths")
     request = BuildInput.model_validate_json(args.input.read_bytes())
-    runtime = vllm_runtime(
-        VllmSettings.model_validate_json(args.runtime.read_bytes()),
+    runtime = http_runtime(
+        RuntimeSettings.model_validate_json(args.runtime.read_bytes()),
         context_window=request.settings.context_window,
         embedding_context_window=request.settings.embedding_context_window,
     )
@@ -88,12 +89,13 @@ def _build(args) -> None:
         checkpoint=args.checkpoint,
     )
     _write_index(args.output, index)
+    unverified = sum(section.summary is None for topic in index.topics for section in topic.sections)
     print(json.dumps({"index": str(args.output), "topics": len(index.topics),
-                      "reassignments": len(index.reassignments)}))
+                      "reassignments": len(index.reassignments), "unverified_sections": unverified}))
 
 
 def _search(args) -> None:
-    runtime = vllm_runtime(VllmSettings.model_validate_json(args.runtime.read_bytes()))
+    runtime = http_runtime(RuntimeSettings.model_validate_json(args.runtime.read_bytes()))
     index = TopicIndex.model_validate_json(args.index.read_bytes())
     if runtime.embedding_model != index.embedding_model:
         raise ValueError("runtime and index must use the same embedding model")

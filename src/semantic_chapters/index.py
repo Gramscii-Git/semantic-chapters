@@ -1,6 +1,6 @@
 """Validate and search a document's saved topic summaries."""
 
-from typing import Annotated, Self
+from typing import Annotated, Literal, Self
 
 import numpy as np
 from pydantic import (
@@ -58,6 +58,8 @@ class IndexSettings(Record):
     embedding_context_window: Positive
     min_size: Positive | None = None
     max_size: Positive | None = None
+    min_quote_length: Positive = 16  # characters a quote needs, unless it is its whole chunk
+    unverified: Literal["stop", "mark"] = "stop"  # what a section whose summary cannot be verified does to the build
 
     @model_validator(mode="after")
     def check_limits(self) -> Self:
@@ -87,22 +89,30 @@ class Keyword(Record):
 
 
 class Section(Record):
-    summary: GroundedSummary
-    embedding: Embedding
+    summary: GroundedSummary | None  # None when it could not be verified
+    embedding: Embedding  # of its summary and keywords, or the mean of its chunks' when it has no summary
     chunk_ids: ChunkIds
-    keywords: Annotated[tuple[Keyword, ...], Field(min_length=1)]
+    keywords: tuple[Keyword, ...]
+    unverified: Text | None = None  # why it has no summary
+
+    @model_validator(mode="after")
+    def check_verification(self) -> Self:
+        if (self.summary is None) != (self.unverified is not None) or (self.summary is None) == bool(self.keywords):
+            raise ValueError("a section has a verified summary and keywords, or the reason it has neither")
+        return self
 
 
 class Topic(Record):
     number: Positive
-    title: Text
+    title: Text | None  # None when none of its sections could be verified
     chunk_ids: ChunkIds
     sections: Annotated[tuple[Section, ...], Field(min_length=1)]
+    shared_chunk_ids: tuple[OpaqueID, ...] = ()  # chunks of other topics that lie at least as close to this one
 
     @property
     def summary(self) -> str:
         return " ".join(dict.fromkeys(
-            claim.text for section in self.sections for claim in section.summary.claims
+            claim.text for section in self.sections if section.summary for claim in section.summary.claims
         ))
 
 
@@ -133,7 +143,8 @@ class TopicIndex(Record):
         membership = {}
         dimension = len(self.topics[0].sections[0].embedding)
         for number, topic in enumerate(self.topics, start=1):
-            if topic.number != number or topic.title not in {section.summary.title for section in topic.sections}:
+            titles = {section.summary.title for section in topic.sections if section.summary}
+            if topic.number != number or (topic.title not in titles if titles else topic.title is not None):
                 raise ValueError("topic number or representative title is inconsistent")
             if tuple(item for section in topic.sections for item in section.chunk_ids) != topic.chunk_ids:
                 raise ValueError("sections must cover exactly the topic's chunks in order")
@@ -152,6 +163,11 @@ class TopicIndex(Record):
             ):
                 raise ValueError("invalid topic reassignment")
             changed.add(change.chunk_id)
+        for topic in self.topics:
+            shared = topic.shared_chunk_ids
+            if len(set(shared)) != len(shared) or any(membership.get(item, topic.number) == topic.number
+                                                      for item in shared):
+                raise ValueError("shared chunks must be distinct chunks of other topics")
         return self
 
     def search_summaries(
@@ -184,7 +200,8 @@ def _check_section(section: Section, dimension: int) -> None:
     terms = [keyword.text.casefold() for keyword in section.keywords]
     if len(set(terms)) != len(terms):
         raise ValueError("keyword terms must be unique within a section")
-    if any(evidence.chunk_id not in member_ids for claim in section.summary.claims for evidence in claim.evidence):
+    claims = section.summary.claims if section.summary else ()
+    if any(evidence.chunk_id not in member_ids for claim in claims for evidence in claim.evidence):
         raise ValueError("summary evidence must reference chunks in its section")
     for keyword in section.keywords:
         refs = set(keyword.chunk_ids)

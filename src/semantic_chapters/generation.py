@@ -76,8 +76,8 @@ def checked_output(
         request = request_for(feedback)
         if not fits(runtime, request, settings.context_window):
             raise InputBudgetError(f"{request.task} exceeds the configured model context")
-        raw = runtime.generate(request)
         try:
+            raw = runtime.generate(request)  # which raises ModelOutputError for an answer cut off at the limit
             if not isinstance(raw, str):
                 raise ModelOutputError("return a JSON string")
             cleaned = raw.strip()
@@ -97,5 +97,7 @@ def checked_output(
 def _validation_feedback(error: ValidationError | ModelOutputError) -> str:
     if isinstance(error, ModelOutputError):
         return str(error)
-    violations = ", ".join(sorted({item["type"] for item in error.errors(include_input=False)}))
-    return f"Fix the JSON schema violations: {violations}"
+    violations = sorted({item["type"] for item in error.errors(include_input=False)})
+    if "json_invalid" in violations:  # under a JSON schema, almost always an answer cut off at the output limit
+        return "Return one complete JSON object: if the answer was cut off, write fewer and shorter items"
+    return f"Fix the JSON schema violations: {', '.join(violations)}"

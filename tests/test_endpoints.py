@@ -1,0 +1,138 @@
+import json
+import socket
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
+from unittest import mock
+
+from pydantic import ValidationError
+
+from semantic_chapters.endpoints import EndpointError, RuntimeSettings, http_runtime
+from semantic_chapters.generation import GenerationRequest, ModelOutputError
+
+REQUEST = GenerationRequest(
+    model="writer", task="summary", prompt="Summarize the passage.", schema={"type": "object"}, max_output_tokens=64,
+)
+
+
+class Server:
+    """A model server whose every answer the test writes: `answer(path, body)` gives a status and a JSON body."""
+
+    def __init__(self, answer):
+        self.calls = []
+        calls = self.calls
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.reply(None)
+
+            def do_POST(self):
+                self.reply(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+
+            def reply(self, body):
+                calls.append((self.path, body))
+                status, payload = answer(self.path, body)
+                encoded = json.dumps(payload).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(encoded)))
+                self.end_headers()
+                self.wfile.write(encoded)
+
+            def log_message(self, format, *args):
+                return
+
+        self.http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.base = f"http://127.0.0.1:{self.http.server_port}"
+        self.worker = Thread(target=self.http.serve_forever)
+
+    def __enter__(self):
+        self.worker.start()
+        return self
+
+    def __exit__(self, *exception):
+        self.http.shutdown()
+        self.worker.join()
+        self.http.server_close()
+
+
+def settings(base: str, api: str = "vllm", **fields) -> RuntimeSettings:
+    def endpoint(model: str, path: str) -> dict:
+        return {"model": model, "url": base + path, "tokenize_url": base + "/tokenize", "api": api, **fields}
+
+    return RuntimeSettings.model_validate({
+        "generation": endpoint("writer", "/v1/chat/completions"),
+        "verification": endpoint("verifier", "/v1/chat/completions"),
+        "embeddings": endpoint("embedder", "/v1/embeddings"),
+    })
+
+
+def llama_cpp(path, body):
+    if path == "/apply-template":
+        return 200, {"prompt": "<s>user: " + body["messages"][0]["content"]}
+    if path == "/tokenize":
+        return 200, {"tokens": list(range(len(body["content"].split())))}
+    assert path == "/props"
+    return 200, {"default_generation_settings": {"n_ctx": 4096}}
+
+
+class EndpointTest(unittest.TestCase):
+    def test_llama_cpp_counts_the_rendered_prompt_and_reads_its_context_once(self):
+        with Server(llama_cpp) as server:
+            config = settings(server.base, "llama.cpp", chat_template_kwargs={"enable_thinking": False})
+            runtime = http_runtime(config, context_window=4096, embedding_context_window=2048)
+            self.assertEqual(runtime.count_input_tokens(REQUEST), 4)
+            self.assertEqual(runtime.count_input_tokens(REQUEST), 4)
+            self.assertEqual(runtime.count_embedding_tokens("two words"), 2)
+            with self.assertRaisesRegex(EndpointError, "configured context 8192 exceeds server limit 4096"):
+                http_runtime(config, context_window=8192).count_input_tokens(REQUEST)
+        paths = [path for path, _ in server.calls]
+        self.assertEqual(paths.count("/props"), 2)  # once for each runtime
+        template = server.calls[0][1]
+        self.assertEqual(template["chat_template_kwargs"], {"enable_thinking": False})
+        self.assertEqual(
+            [body["add_special"] for path, body in server.calls if path == "/tokenize"], [False, False, True, False],
+        )
+
+    def test_sampling_and_template_arguments_reach_the_server_and_a_cut_off_answer_asks_for_less(self):
+        def chat(path, body):
+            return 200, {"choices": [{"message": {"content": '{"title": "Endur'}, "finish_reason": "length"}]}
+
+        with Server(chat) as server:
+            config = settings(
+                server.base, sampling={"temperature": 0, "seed": 7}, chat_template_kwargs={"enable_thinking": False},
+            )
+            with self.assertRaisesRegex(ModelOutputError, "cut off: write fewer and shorter items"):
+                http_runtime(config).generate(REQUEST)
+        body = server.calls[0][1]
+        self.assertEqual((body["temperature"], body["seed"], body["max_tokens"]), (0, 7, 64))
+        self.assertEqual(body["chat_template_kwargs"], {"enable_thinking": False})
+        with self.assertRaisesRegex(ValidationError, "sampling cannot set max_tokens"):
+            settings(server.base, sampling={"max_tokens": 4096})
+
+    def test_a_silent_server_times_out_and_is_tried_again(self):
+        with socket.socket() as silent:
+            silent.bind(("127.0.0.1", 0))
+            silent.listen(4)  # connections complete in the backlog and are never answered
+            runtime = http_runtime(settings(f"http://127.0.0.1:{silent.getsockname()[1]}", timeout=0.2, retries=1))
+            started = time.monotonic()
+            with (
+                mock.patch("semantic_chapters.endpoints.time.sleep") as pause,
+                self.assertRaisesRegex(EndpointError, "no answer from .* in 2 attempts"),
+            ):
+                runtime.generate(REQUEST)
+        self.assertLess(time.monotonic() - started, 5)
+        pause.assert_called_once_with(1.0)
+
+    def test_busy_answers_are_tried_again_and_refusals_are_not(self):
+        answers = [(503, {}), (429, {}), (200, {"data": [{"index": 0, "embedding": [1, 0]}]}), (400, {})]
+        with Server(lambda path, body: answers.pop(0)) as server, mock.patch(
+            "semantic_chapters.endpoints.time.sleep",
+        ) as pause:
+            runtime = http_runtime(settings(server.base))
+            self.assertEqual(runtime.embed(["text"]), [[1, 0]])
+            with self.assertRaisesRegex(EndpointError, "HTTP 400"):
+                runtime.embed(["text"])
+        self.assertEqual(len(server.calls), 4)
+        self.assertEqual([call.args for call in pause.call_args_list], [(1.0,), (2.0,)])

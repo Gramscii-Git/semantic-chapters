@@ -13,6 +13,7 @@ class Grouping:
     groups: tuple[tuple[str, ...], ...]
     silhouette: float
     reassignments: tuple[tuple[str, int, int], ...]
+    shared: tuple[tuple[str, ...], ...]  # for each group, the passages of others that lie at least as close to it
 
 
 def group_passages(
@@ -45,18 +46,19 @@ def group_passages(
 
     vectors = unit_vectors(embeddings, size)
     if upper_topics == 1:
-        return Grouping((tuple(ids),), 0.0, ())
+        return Grouping((tuple(ids),), 0.0, (), ((),))
     if lower_topics == size:
-        return Grouping(tuple((item,) for item in ids), 0.0, ())
+        return Grouping(tuple((item,) for item in ids), 0.0, (), tuple(() for _ in ids))
 
     compact = pdist(vectors, metric="cosine")
     distances = squareform(compact)
     candidates = range(lower_topics, upper_topics + 1)
-    partitions = cut_tree(linkage(compact, method="average"), n_clusters=list(candidates))
-    scores = [_silhouette(labels, distances, count) for labels, count in zip(
+    # scipy's cut_tree writes the all-singleton cut right only as its first column: ask from the most groups down
+    partitions = cut_tree(linkage(compact, method="average"), n_clusters=list(reversed(candidates)))[:, ::-1]
+    scores, spreads = zip(*(_scores(labels, distances, count) for labels, count in zip(
         partitions.T, candidates, strict=True,
-    )]
-    best = int(np.argmax(scores))
+    )), strict=True)
+    best = min(range(len(scores)), key=lambda index: (-scores[index], spreads[index]))  # ties: the closer groups
     initial = partitions[:, best]
     labels = initial.copy()
     counts = np.bincount(labels, minlength=candidates[best])
@@ -71,7 +73,9 @@ def group_passages(
         (item, numbers_by_label[before], numbers_by_label[after])
         for item, before, after in zip(ids, initial, labels, strict=True) if before != after
     )
-    return Grouping(tuple(tuple(group) for group in groups.values()), scores[best], moved)
+    near = _neighbours(labels, distances, len(counts))
+    shared = tuple(tuple(ids[index] for index in near[label]) for label in groups)
+    return Grouping(tuple(tuple(group) for group in groups.values()), scores[best], moved, shared)
 
 
 def unit_vectors(embeddings, count: int) -> np.ndarray:
@@ -94,20 +98,35 @@ def _distance_sums(labels: np.ndarray, distances: np.ndarray, count: int) -> np.
     return np.column_stack([distances[:, labels == group].sum(axis=1) for group in range(count)])
 
 
-def _silhouette(labels: np.ndarray, distances: np.ndarray, count: int) -> float:
-    if count == 1 or count == len(labels):
-        return 0.0
+def _scores(labels: np.ndarray, distances: np.ndarray, count: int) -> tuple[float, float]:
+    """The partition's cosine silhouette, zero for one group or all singletons, and its spread: the mean distance
+    from each passage to the other members of its group."""
     counts = np.bincount(labels, minlength=count)
     sizes = counts[labels]
     rows = np.arange(len(labels))
     totals = _distance_sums(labels, distances, count)
     own = totals[rows, labels] / np.maximum(sizes - 1, 1)
+    if count == 1 or count == len(labels):
+        return 0.0, float(own.mean())
     means = totals / counts
     means[rows, labels] = np.inf
     nearest = means.min(axis=1)
     scale = np.maximum(own, nearest)
     scores = np.divide(nearest - own, scale, out=np.zeros_like(scale), where=(scale > 0) & (sizes > 1))
-    return float(scores.mean())
+    return float(scores.mean()), float(own.mean())
+
+
+def _neighbours(labels: np.ndarray, distances: np.ndarray, count: int) -> list[np.ndarray]:
+    """For each group, the passages of other groups whose mean distance to it is no greater than to the other members
+    of their own: those the silhouette scores zero or below. A passage alone in its group has none."""
+    counts = np.bincount(labels, minlength=count)
+    sizes = counts[labels]
+    rows = np.arange(len(labels))
+    totals = _distance_sums(labels, distances, count)
+    own = totals[rows, labels] / np.maximum(sizes - 1, 1)
+    near = (totals / counts <= own[:, None]) & (sizes[:, None] > 1)
+    near[rows, labels] = False
+    return [np.flatnonzero(near[:, group]) for group in range(count)]
 
 
 def _balance(labels, counts, distances, minimum: int, maximum: int) -> None:
