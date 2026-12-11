@@ -83,6 +83,7 @@ class CommandTest(unittest.TestCase):
             "build", data, "--runtime", runtime, "--checkpoint", checkpoint, "--output", output,
         )
         self.assertEqual((result["topics"], result["unverified_sections"]), (1, 0))
+        self.assertEqual((result["silhouette"], result["topics_at_limit"]), (0, False))
         self.assertTrue(checkpoint.is_file())
         index = TopicIndex.model_validate_json(output.read_bytes())
         self.assertEqual(index.verification_model, "verifier")
