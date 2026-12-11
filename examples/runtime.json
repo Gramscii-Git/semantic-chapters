@@ -6,6 +6,7 @@
   },
   "verification": {
     "model": "verification-model",
+    "sampling": {"temperature": 0},
     "url": "http://127.0.0.1:8001/v1/chat/completions",
     "tokenize_url": "http://127.0.0.1:8001/tokenize"
   },

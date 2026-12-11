@@ -32,6 +32,7 @@ class ModelServer(BaseHTTPRequestHandler):
                     "evidence": [{"chunk_id": " row ", "quote": "The sample completed the test."}],
                 }]}
             elif contract["name"] == "verification":
+                assert request["temperature"] == 0
                 content = {"title_supported": True, "unsupported_claims": []}
             else:
                 content = {"keywords": ["fatigue"]}
@@ -64,7 +65,7 @@ class CommandTest(unittest.TestCase):
         runtime = directory / "runtime.json"
         runtime.write_text(json.dumps({
             "generation": {"model": "writer", **chat},
-            "verification": {"model": "verifier", **chat},
+            "verification": {"model": "verifier", "sampling": {"temperature": 0}, **chat},
             "embeddings": {"model": "embedder", "url": base + "/v1/embeddings", "tokenize_url": base + "/tokenize"},
         }), encoding="utf-8")
         data = directory / "data.json"
@@ -81,7 +82,7 @@ class CommandTest(unittest.TestCase):
         result = self.command(
             "build", data, "--runtime", runtime, "--checkpoint", checkpoint, "--output", output,
         )
-        self.assertEqual(result["topics"], 1)
+        self.assertEqual((result["topics"], result["unverified_sections"]), (1, 0))
         self.assertTrue(checkpoint.is_file())
         index = TopicIndex.model_validate_json(output.read_bytes())
         self.assertEqual(index.verification_model, "verifier")

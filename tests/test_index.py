@@ -41,6 +41,7 @@ class Provider:
         self.requests = defaultdict(list)
         self.overrides = defaultdict(list)
         self.embedding_inputs = []
+        self.counted = 0
 
     def generate(self, request):
         self.events[request.task] += 1
@@ -73,6 +74,7 @@ class Provider:
         return [[0, 1, .3] if "VAT" in text else [1, 0, .3] for text in texts]
 
     def count(self, request):
+        self.counted += 1
         return len(request.prompt.split())
 
     def runtime(self):
@@ -175,6 +177,99 @@ class TopicIndexTest(unittest.TestCase):
         for requests in self.provider.requests.values():
             for request in requests:
                 self.assertLessEqual(self.provider.count(request) + request.max_output_tokens, 240)
+
+    def test_quotes_match_across_line_breaks_and_typographic_variants(self):
+        passages = (Passage(
+            chunk_id="pdf", embedding=(1, 0, 0),
+            text="The sample\nwithstood \u201cforty\u201d cy\u00adcles at 20 \u2103 under cognitive\u00adonly\nsupport, as identi-\nfied.",
+        ),)
+        self.provider.overrides["summary"] = [json.dumps({"title": "Endurance protocol", "claims": [{
+            "text": "The sample withstood forty cycles.", "evidence": [{
+                "chunk_id": "pdf",
+                "quote": 'The sample withstood "forty" cycles at 20 \u00b0C under cognitive-only support, as identified',
+            }],
+        }]})]
+        build_index(passages, document=DOCUMENT, settings=SETTINGS, runtime=self.provider.runtime(),
+                    checkpoint=self.checkpoint)
+        self.assertEqual(self.provider.events["summary"], 1)
+
+    def test_every_unquoted_claim_is_named_in_one_feedback(self):
+        self.provider.overrides["summary"] = [json.dumps({"title": "Endurance protocol", "claims": [
+            {"text": "Fifty cycles.", "evidence": [{"chunk_id": "result", "quote": "The sample withstood 50 cycles."}]},
+            {"text": "A setup.", "evidence": [{"chunk_id": "result", "quote": "The sample withstood 40 cycles."}]},
+            {"text": "No method.", "evidence": [{"chunk_id": " method ", "quote": "Method and no test setup."}]},
+            {"text": "Elsewhere.", "evidence": [{"chunk_id": "elsewhere", "quote": "\u2014"}]},
+            {"text": "Nothing.", "evidence": [{"chunk_id": "result", "quote": "\u2014 \u2013"}]},
+        ]})]
+        self.build()
+        self.assertIn("claims 1, 3, 4, 5 require verbatim quotes from their cited source chunks",
+                      self.provider.requests["summary"][1].prompt)
+
+    def test_short_quotes_are_refused_unless_they_are_the_whole_chunk(self):
+        self.provider.overrides["summary"] = [json.dumps({"title": "Endurance protocol", "claims": [{
+            "text": "The sample withstood 40 cycles.", "evidence": [{"chunk_id": "result", "quote": "40"}],
+        }]})]
+        self.build()
+        self.assertIn("at least 16 characters, or its whole chunk", self.provider.requests["summary"][1].prompt)
+
+        provider, whole = Provider(), (Passage(chunk_id="vat", text="VAT applies.", embedding=(0, 1, 0)),)
+        build_index(whole, document=DOCUMENT, settings=SETTINGS, runtime=provider.runtime(),
+                    checkpoint=self.checkpoint.with_name("whole.sqlite"))
+        self.assertEqual(provider.events["summary"], 1)
+
+    def test_an_unverifiable_section_is_marked_when_asked_and_stops_the_build_otherwise(self):
+        unfounded = json.dumps({"title": "Unfounded", "claims": [{
+            "text": "Fifty cycles.", "evidence": [{"chunk_id": "result", "quote": "Fifty cycles were run."}],
+        }]})
+        self.provider.overrides["summary"] = [unfounded] * SETTINGS.max_attempts
+        index = self.build(SETTINGS.model_copy(update={"unverified": "mark"}))
+        marked = index.topics[0].sections[0]
+        self.assertIsNone(index.topics[0].title)
+        self.assertIsNone(marked.summary)
+        self.assertEqual(marked.keywords, ())
+        self.assertIn("summary failed after 3 attempts: claim 1 requires a verbatim quote", marked.unverified)
+        self.assertEqual(index.topics[1].title, "Invoice aggregate")
+        saved = TopicIndex.model_validate_json(index.model_dump_json())
+        found = saved.search_summaries((1, 0, .3), embedding_model="encoder", limit=1, min_score=.5)
+        self.assertEqual(found[0].topic.chunk_ids, (" method ", "result"))
+        self.assertEqual(found[0].topic.summary, "")
+
+        self.provider.overrides["summary"] = [unfounded] * SETTINGS.max_attempts
+        self.checkpoint = self.checkpoint.with_name("strict.sqlite")
+        with self.assertRaisesRegex(ValueError, "topic 1, section 1: summary failed after 3 attempts"):
+            self.build()
+
+    def test_a_cut_off_answer_is_asked_again_shorter(self):
+        self.provider.overrides["keywords"] = ['{"keywords": ["stress']
+        self.build()
+        self.assertIn("write fewer and shorter items", self.provider.requests["keywords"][1].prompt)
+
+    def test_packing_counts_tokens_a_logarithmic_number_of_times(self):
+        passages = tuple(
+            Passage(chunk_id=str(i), text=f"The sample completed test number {i}.", embedding=(1, 0, 0))
+            for i in range(200)
+        )
+        settings = SETTINGS.model_copy(update={"max_topics": 1, "context_window": 100_000, "embedding_context_window": 100_000})
+        index = build_index(passages, document=DOCUMENT, settings=settings, runtime=self.provider.runtime(),
+                            checkpoint=self.checkpoint)
+        self.assertEqual(len(index.topics[0].sections), 1)
+        self.assertLess(self.provider.counted, 60)
+
+    def test_chunks_moved_by_size_limits_stay_shared_with_their_natural_topic(self):
+        vectors = [(1, 0, 0), (1, .02, 0), (1, .04, 0), (1, .2, 0), (.03, 1, 0), (0, 1, 0)]
+        passages = tuple(
+            Passage(chunk_id=name, text=f"Passage {name}", embedding=vector)
+            for name, vector in zip("abcdef", vectors, strict=True)
+        )
+        settings = SETTINGS.model_copy(update={"min_size": 3, "max_size": 3})
+        index = build_index(passages, document=DOCUMENT, settings=settings, runtime=self.provider.runtime(),
+                            checkpoint=self.checkpoint)
+        self.assertEqual(index.topics[1].chunk_ids, ("d", "e", "f"))
+        self.assertEqual([topic.shared_chunk_ids for topic in index.topics], [("d",), ()])
+        payload = index.model_dump()
+        payload["topics"][0]["shared_chunk_ids"] = ["a"]
+        with self.assertRaisesRegex(ValueError, "shared chunks must be distinct chunks of other topics"):
+            TopicIndex.model_validate(payload)
 
     def test_an_individually_oversized_source_never_calls_generation(self):
         settings = SETTINGS.model_copy(update={"context_window": 80, "max_output_tokens": 25})

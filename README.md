@@ -17,11 +17,29 @@ The examples are available from the repository. Download [passages.json](https:/
 semantic-chapters group passages.json
 ```
 
-The grouping command uses prepared embeddings and runs locally. It evaluates feasible topic counts up to `max_topics` using cosine silhouette. It prefers the smaller count on ties. The single-topic and all-singleton partitions have a neutral score of zero. The optional `min_size` and `max_size` constrain sizes and report each changed chunk assignment. The score describes the partition before rebalancing. Grouping uses quadratic memory in the number of passages.
+The grouping command uses prepared embeddings and runs locally. It evaluates feasible topic counts up to `max_topics` using cosine silhouette. The single-topic and all-singleton partitions have a neutral score of zero. On equal scores it prefers the partition whose passages lie closer to the other members of their group, then the smaller count, so passages with nothing in common stay apart. The optional `min_size` and `max_size` constrain sizes and report each changed chunk assignment. The score describes the partition before rebalancing. Grouping uses quadratic memory in the number of passages.
+
+Each chunk is summarized in exactly one topic. A topic's `shared_chunk_ids` lists the chunks of other topics that lie, on average, at least as close to it as to the other members of their own topic: a passage between two themes, or one moved by the size limits, is found from both.
+
+Average-linkage silhouette reacts strongly to outliers. On a 38-page scientific article cut into 74 passages, the best partition set the authors' affiliations apart and kept the other 73 passages as one topic, with plain and with fully projected EmbeddingGemma vectors alike. Remove front and back matter before grouping, or set `min_size` and `max_size`, and check the groups of your own documents.
 
 ## Build and search from the terminal
 
-Prepare a JSON file with the document metadata, settings, chunk IDs, passage text, and embeddings. Use [the sample build input](https://raw.githubusercontent.com/Gramscii-Git/semantic-chapters/main/examples/build.json) for the shape. Configure the generation, verification, and embedding endpoints with [the sample runtime file](https://raw.githubusercontent.com/Gramscii-Git/semantic-chapters/main/examples/runtime.json). The CLI uses vLLM-compatible chat completions with JSON schema, embeddings, and tokenization endpoints. Set the model names and endpoints for your deployment. If an endpoint requires authentication, set `token_env` to the name of the environment variable containing its bearer credential.
+Prepare a JSON file with the document metadata, settings, chunk IDs, passage text, and embeddings. Use [the sample build input](https://raw.githubusercontent.com/Gramscii-Git/semantic-chapters/main/examples/build.json) for the shape. Configure the generation, verification, and embedding endpoints with [the sample runtime file](https://raw.githubusercontent.com/Gramscii-Git/semantic-chapters/main/examples/runtime.json). The CLI uses OpenAI-compatible chat completions with JSON schema and embeddings, and counts tokens with the server's own tokenizer. Set the model names and endpoints for your deployment. If an endpoint requires authentication, set `token_env` to the name of the environment variable containing its bearer credential.
+
+Each endpoint names its server's `api`: `vllm` (the default) or `llama.cpp`. A vLLM endpoint's `tokenize_url` is its `/tokenize` route. A llama.cpp endpoint's `tokenize_url` is the `/tokenize` of the same `llama-server`; the CLI renders the chat template with that server's `/apply-template` and reads its context from `/props`. Serve a llama.cpp embedding model with `--embeddings` and a physical batch (`-ub`) as large as its context, or a long input is refused.
+
+```json
+{
+  "model": "qwen3-4b", "api": "llama.cpp",
+  "url": "http://127.0.0.1:8080/v1/chat/completions", "tokenize_url": "http://127.0.0.1:8080/tokenize",
+  "sampling": {"temperature": 0},
+  "chat_template_kwargs": {"enable_thinking": false},
+  "timeout": 600, "retries": 3
+}
+```
+
+`sampling` holds the generation parameters sent with each chat request, such as `temperature`, `top_p` or `seed`; without it the server's defaults apply. `chat_template_kwargs` is sent with each chat request and with its token count. Each attempt waits at most `timeout` seconds for an answer. A refused connection, a timeout or a busy status (408, 425, 429, 502, 503, 504) is tried again `retries` times, after 1, 2, 4 seconds and so on; any other error stops the build, which the checkpoint resumes.
 
 Save the downloaded samples as `build.json` and `runtime.json` in your working directory, then run:
 
@@ -34,9 +52,13 @@ semantic-chapters search report-topics.json "Did the sample complete the test?" 
 
 Use the same embedding space for input passages and search queries. Search ranks vectors that contain the section title, its verified claims, and its keyword text. A keyword retains only its text and nearest source chunk IDs. Its temporary vector is used during indexing to locate those chunks.
 
-The pipeline counts input tokens and reserves completion tokens before every generation request. Set the shared context window no higher than the smaller chat model context. Verification batching reserves room for both the candidate and the verdict. A large topic is summarized in multiple source batches. A chunk that cannot fit on its own produces an explicit error and should be split before indexing. The build checks that each cited quote occurs verbatim in its source chunk and sends the title and claims to a separate verification call. The verifier checks whether the evidence supports the claims in context. Verification is model-assisted and its accuracy depends on the models and documents.
+The pipeline counts input tokens and reserves completion tokens before every generation request. Set the shared context window no higher than the smaller chat model context. Verification batching reserves room for both the candidate and the verdict. A large topic is summarized in multiple source batches. Each batch is the longest run of chunks that fits, found by doubling and then halving its length, so a batch of n chunks takes about 2 log2(n) token counts. A chunk that cannot fit on its own produces an explicit error and should be split before indexing.
 
-Each successful verified summary, keyword extraction, section, and topic is persisted in the checkpoint database. Rerun with the same input, settings, model identifiers and checkpoint to continue. The build rejects a checkpoint for a different configuration. Model responses that violate the schema or grounding checks get up to the configured `max_attempts`. A fenced JSON response is accepted when its contents match the schema. Exhausted retries report the failed step. The final index is written atomically after all topics complete.
+The build checks that each cited quote occurs verbatim in its source chunk and sends the title and claims to a separate verification call. Quote and chunk are compared after Unicode compatibility normalization, with every quotation mark in one form, without hyphens, dashes, soft hyphens and invisible formatting characters, without the line break that follows a hyphen, and with each other run of whitespace read as one space: a quote of PDF text whose line break came back as a space, or whose hyphenated word came back whole, still matches. A quote needs at least `min_quote_length` characters (16 by default), unless it is its whole chunk. The feedback for a rejected summary names every claim whose quote failed. The verifier checks whether the evidence supports the claims in context. Verification is model-assisted and its accuracy depends on the models and documents. On the 38-page article above, Qwen3-4B summarizing sections of 8 to 15 passages matched 61 of 98 quotes; every answer held some invented quotes, so no section passed whole. Choose the generation model on your own documents.
+
+A section whose summary fails its checks `max_attempts` times stops the build (`"unverified": "stop"`, the default). With `"unverified": "mark"` in the settings the build goes on: that section keeps its chunk IDs, holds no summary or keywords, states why in `unverified`, and is found by the mean of its chunks' embeddings. A topic none of whose sections could be verified has no title. The build command reports the number of `unverified_sections`.
+
+Each successful verified summary, keyword extraction, section, and topic is persisted in the checkpoint database. Rerun with the same input, settings, model identifiers and checkpoint to continue. The build rejects a checkpoint for a different configuration. Model responses that violate the schema or grounding checks get up to the configured `max_attempts`. An answer cut off at the output limit, or one that is not complete JSON, is asked again with fewer and shorter items. A fenced JSON response is accepted when its contents match the schema. Exhausted retries report the failed step. The final index is written atomically after all topics complete.
 
 ## Python API
 
@@ -81,6 +103,8 @@ A compact summary index can narrow the candidate set. LLMs can make mistakes, an
 python -m pip install -e .
 python -m unittest discover -s tests -v
 ```
+
+The tests run on every push and pull request.
 
 ## License
 

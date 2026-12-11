@@ -29,11 +29,27 @@ class GroupPassagesTest(unittest.TestCase):
         self.assertEqual(natural.groups, (("a", "b", "c", "d"), ("e", "f")))
         self.assertEqual(balanced.groups, (("a", "b", "c"), ("d", "e", "f")))
         self.assertEqual(balanced.reassignments, (("d", 1, 2),))
+        self.assertEqual(balanced.shared, (("d",), ()))
 
     def test_identical_embeddings_prefer_one_topic_on_ties(self):
         result = group_passages(list("abcd"), [[1, 0]] * 4, max_topics=4)
         self.assertEqual(result.groups, (tuple("abcd"),))
         self.assertEqual(result.silhouette, 0)
+
+    def test_distant_passages_stay_apart_when_every_score_ties(self):
+        self.assertEqual(group_passages(["a", "b"], [[1, 0], [0, 1]], max_topics=2).groups, (("a",), ("b",)))
+        three = group_passages(list("abc"), [[1, 0, 0], [0, 1, 0], [0, 0, 1]], max_topics=3)
+        self.assertEqual(three.groups, (("a",), ("b",), ("c",)))
+
+    def test_a_passage_as_close_to_another_group_is_shared_with_it(self):
+        vectors = [
+            [-1.74, -1.34, -1.36], [-.35, -2.31, -.19], [-.96, .89, .96], [1.39, .77, -.05], [.86, 1.51, -.65],
+            [.61, -.04, 1.44], [-.84, -.3, .36],
+        ]
+        result = group_passages(list("0123456"), vectors, max_topics=3)
+        self.assertEqual(result.groups, (("0", "1"), ("2", "5", "6"), ("3", "4")))
+        self.assertEqual(result.reassignments, ())
+        self.assertEqual(result.shared, (("6",), (), ()))
 
     def test_large_and_small_vector_norms_preserve_cosine(self):
         result = group_passages(

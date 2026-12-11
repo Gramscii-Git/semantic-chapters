@@ -2,7 +2,9 @@
 
 import hashlib
 import json
-from collections.abc import Iterator, Sequence
+import re
+import unicodedata
+from collections.abc import Callable, Iterator, Sequence
 from functools import partial
 from importlib.metadata import version
 from pathlib import Path
@@ -38,6 +40,8 @@ from .index import (
     TopicIndex,
 )
 
+_HYPHENATION = re.compile(r"-[^\S\n]*\n\s*")  # a hyphen that ends a line
+
 
 class _KeywordResponse(Record):
     keywords: Annotated[tuple[Text, ...], Field(min_length=1)]
@@ -50,6 +54,51 @@ class _Verdict(Record):
 
 def _json(value) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _comparable(text: str) -> str:
+    """Text as a quote and its chunk are compared: in Unicode compatibility form, every quotation mark as ", without
+    hyphens, dashes and invisible formatting characters, without the line break that follows a hyphen, and each other
+    run of whitespace as one space. So a PDF's "cognitive\u00adonly" or "identi-\nfied" match what a reader writes."""
+    marks = []
+    for char in unicodedata.normalize("NFKC", text):
+        kind = unicodedata.category(char)
+        if kind == "Pd" or char == "\u00ad":  # the soft hyphen is a visible hyphen in much extracted text
+            marks.append("-")
+        elif kind != "Cf":
+            marks.append('"' if kind in ("Pi", "Pf") or char in "'\"" else char)
+    joined = _HYPHENATION.sub("", "".join(marks))
+    return " ".join(joined.replace("-", "").split())
+
+
+def _numbered(numbers: list[int], one: str, many: str) -> str:
+    """One problem of the named claims, each named once: `one` speaks of a single claim, `many` of several."""
+    unique = list(dict.fromkeys(numbers))
+    if len(unique) == 1:
+        return f"claim {unique[0]} {one}"
+    return f"claims {', '.join(map(str, unique))} {many}"
+
+
+def _longest(items: Sequence, fits: Callable[[Sequence], bool]) -> int:
+    """The length of the longest prefix of `items` that fits, 0 when none does. A longer prefix never takes fewer
+    tokens, so the length doubles until a prefix does not fit and is then halved toward the last that did: a batch of
+    n items costs about 2 log2(n) token counts instead of n."""
+    if not items or not fits(items[:1]):
+        return 0
+    good, bad = 1, None
+    while bad is None and good < len(items):
+        trial = min(2 * good, len(items))
+        if fits(items[:trial]):
+            good = trial
+        else:
+            bad = trial
+    while bad is not None and bad - good > 1:
+        middle = (good + bad) // 2
+        if fits(items[:middle]):
+            good = middle
+        else:
+            bad = middle
+    return good
 
 
 class _Requests:
@@ -140,25 +189,25 @@ class _IndexBuild:
             except (ModelOutputError, InputBudgetError) as error:
                 raise type(error)(f"topic {number}, section {batch}: {error}") from error
         centroid = np.mean([self.vectors[item] for item in ids], axis=0)
+        verified = [section for section in sections if section.summary]
         representative = max(
-            sections, key=lambda section: np.mean([self.vectors[item] for item in section.chunk_ids], axis=0) @ centroid,
+            verified, key=lambda section: np.mean([self.vectors[item] for item in section.chunk_ids], axis=0) @ centroid,
+            default=None,
         )
-        return Topic(number=number, title=representative.summary.title, chunk_ids=ids, sections=tuple(sections))
+        title = representative.summary.title if representative else None
+        return Topic(
+            number=number, title=title, chunk_ids=ids, sections=tuple(sections),
+            shared_chunk_ids=self.grouping.shared[number - 1],
+        )
 
     def batches(self, ids: tuple[str, ...]) -> Iterator[tuple[str, ...]]:
-        batch: tuple[str, ...] = ()
-        for item in ids:
-            candidate = (*batch, item)
-            if self.batch_fits(candidate):
-                batch = candidate
-                continue
-            if batch:
-                yield batch
-            batch = (item,)
-            if not self.batch_fits(batch):
-                raise InputBudgetError(f"source chunk {item!r} cannot fit; split it before indexing")
-        if batch:
-            yield batch
+        rest = ids
+        while rest:
+            size = _longest(rest, self.batch_fits)
+            if not size:
+                raise InputBudgetError(f"source chunk {rest[0]!r} cannot fit; split it before indexing")
+            yield rest[:size]
+            rest = rest[size:]
 
     def batch_fits(self, ids: tuple[str, ...]) -> bool:
         passages = self.source_json(ids)
@@ -173,14 +222,23 @@ class _IndexBuild:
 
     def section(self, key: str, ids: tuple[str, ...], saved: Checkpoint) -> Section:
         passages = self.source_json(ids)
-        draft = saved.remember(
-            f"{key}:verified", GroundedSummary,
-            lambda: checked_output(
-                self.runtime, self.settings,
-                lambda feedback: self.requests.request("summary", feedback, passages_json=passages),
-                GroundedSummary, lambda value: self.verify(value, ids, passages),
-            ),
-        )
+        try:
+            draft = saved.remember(
+                f"{key}:verified", GroundedSummary,
+                lambda: checked_output(
+                    self.runtime, self.settings,
+                    lambda feedback: self.requests.request("summary", feedback, passages_json=passages),
+                    GroundedSummary, lambda value: self.verify(value, ids, passages),
+                ),
+            )
+        except ModelOutputError as error:
+            if self.settings.unverified == "stop":
+                raise
+            mean = np.mean([self.vectors[item] for item in ids], axis=0)  # what finds a section without a summary
+            return Section(
+                summary=None, unverified=str(error), embedding=tuple(unit_vectors([mean], 1)[0]), chunk_ids=ids,
+                keywords=(),
+            )
         summary_json = _json({"title": draft.title, "claims": [claim.text for claim in draft.claims]})
         terms = saved.remember(
             f"{key}:keywords", _KeywordResponse,
@@ -218,27 +276,39 @@ class _IndexBuild:
             raise ModelOutputError("return distinct keywords")
 
     def verify(self, summary: GroundedSummary, ids: tuple[str, ...], passages: str) -> None:
-        member_ids = set(ids)
+        member_ids, shortest = set(ids), self.settings.min_quote_length
+        unquoted, short = [], []
         for number, claim in enumerate(summary.claims, start=1):
             for evidence in claim.evidence:
-                if evidence.chunk_id not in member_ids or evidence.quote not in self.passages[evidence.chunk_id].text:
-                    raise ModelOutputError(f"claim {number} requires a verbatim quote from its cited source chunk")
+                quote = _comparable(evidence.quote)
+                if not quote or evidence.chunk_id not in member_ids:  # nothing left to find, or no chunk to find it in
+                    unquoted.append(number)
+                    continue
+                source = _comparable(self.passages[evidence.chunk_id].text)
+                if quote not in source:
+                    unquoted.append(number)
+                elif len(quote) < shortest and quote != source:
+                    short.append(number)
+        problems = [
+            *([_numbered(unquoted, "requires a verbatim quote from its cited source chunk",
+                         "require verbatim quotes from their cited source chunks")] if unquoted else []),
+            *([_numbered(short, f"requires a quote of at least {shortest} characters, or its whole chunk",
+                         f"require quotes of at least {shortest} characters, or their whole chunks")] if short else []),
+        ]
+        if problems:
+            raise ModelOutputError("; ".join(problems))
 
-        pending: tuple[Claim, ...] = ()
-        for claim in summary.claims:
-            candidate = (*pending, claim)
-            if fits(self.runtime, self.verification_request(summary.title, candidate, passages, ""),
-                    self.settings.context_window):
-                pending = candidate
-                continue
-            if pending:
-                self.verify_batch(summary.title, pending, passages)
-            pending = (claim,)
-            if not fits(self.runtime, self.verification_request(summary.title, pending, passages, ""),
-                        self.settings.context_window):
+        def batch_fits(claims: Sequence[Claim]) -> bool:
+            request = self.verification_request(summary.title, tuple(claims), passages, "")
+            return fits(self.runtime, request, self.settings.context_window)
+
+        claims = summary.claims
+        while claims:
+            size = _longest(claims, batch_fits)
+            if not size:
                 raise ModelOutputError("a claim and its evidence exceed the verification budget; shorten them")
-        if pending:
-            self.verify_batch(summary.title, pending, passages)
+            self.verify_batch(summary.title, claims[:size], passages)
+            claims = claims[size:]
 
     def verification_request(
         self, title: str, claims: tuple[Claim, ...], passages: str, feedback: str,
