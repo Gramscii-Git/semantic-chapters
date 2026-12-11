@@ -21,6 +21,16 @@ class GroupPassagesTest(unittest.TestCase):
         self.assertGreater(actual.silhouette, .9)
         self.assertEqual(actual.reassignments, ())
 
+    def test_a_lone_outlying_passage_does_not_hold_the_cut_while_two_themes_stay_one_group(self):
+        ids = [*(f"history-{n}" for n in range(4)), *(f"trade-{n}" for n in range(4)), "affiliations"]
+        vectors = [
+            [.5, .5, .2, 1.6], [1.6, .3, .6, .2], [2.1, .1, -.1, 0], [.5, 0, -.8, 0],
+            [.6, 1.3, -.2, -1], [.3, 1.6, .1, 0], [.6, .6, -.6, -.4], [-.4, .9, -.7, -.4],
+            [0, -.6, .5, .1],
+        ]
+        result = group_passages(ids, vectors, max_topics=3)
+        self.assertEqual(result.groups, ((*ids[:4], "affiliations"), tuple(ids[4:8])))
+
     def test_size_limits_report_moved_members(self):
         ids = list("abcdef")
         vectors = [[1, 0], [1, .02], [1, .04], [1, .2], [.03, 1], [0, 1]]

@@ -21,7 +21,7 @@ The grouping command uses prepared embeddings and runs locally. It evaluates fea
 
 Each chunk is summarized in exactly one topic. A topic's `shared_chunk_ids` lists the chunks of other topics that lie, on average, at least as close to it as to the other members of their own topic: a passage between two themes, or one moved by the size limits, is found from both.
 
-Average-linkage silhouette reacts strongly to outliers. On a 38-page scientific article cut into 74 passages, the best partition set the authors' affiliations apart and kept the other 73 passages as one topic, with plain and with fully projected EmbeddingGemma vectors alike. Remove front and back matter before grouping, or set `min_size` and `max_size`, and check the groups of your own documents.
+Topics are cut from a Ward hierarchy over the unit vectors, at the number of topics, up to `max_topics`, with the best cosine silhouette. Ward joins the two groups whose union stays most compact, so one outlying passage, such as a page of affiliations, does not hold a cut of its own while the rest stays one topic. When a document's themes lie close together the silhouette stays low and its best count can move with `max_topics`: on Wikipedia's article on Italy, cut into 74 passages, it chose 8 topics under `max_topics` 8 and 2 under `max_topics` 6. Check the groups of your own documents, and set `min_size` and `max_size` when sizes matter.
 
 ## Build and search from the terminal
 
@@ -62,31 +62,39 @@ Each successful verified summary, keyword extraction, section, and topic is pers
 
 ## A real example
 
-[Emotional Artificial Intelligence in Education: A Systematic Review and Meta-Analysis](https://doi.org/10.1007/s10648-025-10086-4) (Zhang, Liu, Jiang, Chen, Wang and Paas, Educational Psychology Review 37:106, 2025, CC BY 4.0) is 38 pages, cut into 74 passages. With EmbeddingGemma for the embeddings and Qwen3.8-27B writing and verifying the summaries, the index holds two topics:
+Wikipedia's article [Italy](https://en.wikipedia.org/w/index.php?title=Italy&oldid=1390298233) (revision of 8 December 2026, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)), its body without notes and references, is cut into 74 passages that never cross a top-level heading. With plain EmbeddingGemma vectors from llama-server (mean pooling, no task prompt), `max_topics` 8, and Qwen4-35B-A3B (UD-Q4_K_XL, with a multilingual adapter) writing and verifying the summaries through llama.cpp on a Mac, the index holds eight topics, all 16 sections verified:
 
 | Topic | Title | Passages | Sections |
 |---|---|---|---|
-| 1 | Meta-Analysis of AI-Integrated Cognitive and Emotional Support in Education | 73 | 24, 23 verified |
-| 2 | Institutional Affiliations of Authors in a Scientific Meta-Analysis | 1 | 1, verified |
+| 1 | Geography and Biodiversity of Italy | 7 | 2 |
+| 2 | Italy: Political Landscape, Economy, International Relations, and Socio-Economic Structure | 17 | 3 |
+| 3 | Etymology, Geography, and Early History of Italy | 5 | 1 |
+| 4 | Key Facts from Italian Architecture, Visual Arts, Literature, and Philosophy | 12 | 3 |
+| 5 | Key Events in Italian History from the War of the Spanish Succession through the Rise of Fascism | 8 | 2 |
+| 6 | Italian Legal System, Military Structure, and International Deployments | 4 | 1 |
+| 7 | Facts About Italy's Geography, Demographics, Languages, and Culture | 10 | 2 |
+| 8 | Italy's Contributions to Theatre, Music, Fashion, Cinema, and Cuisine | 11 | 2 |
 
-The first sections of topic 1, with their chunks and keywords:
+The article's own headings are History, Geography, Politics, Economy, Demographics and Culture. The topics follow them without being told them, and split the longest: history before and after the eighteenth century, culture as arts and thought apart from stage, food and sport. They also cross them where the text does: topic 2 joins politics and economy, and topic 4 opens with the Renaissance city-states of the History heading. The sections of topics 4 and 8, with their chunks and keywords:
 
 | Chunks | Section title | Keywords |
 |---|---|---|
-| p000 to p002 | Meta-analysis of Emotional AI Interventions on Cognitive and Affective Outcomes in Education | emotional AI interventions; knowledge acquisition effect size; Egger's test asymmetry |
-| p003 to p007 | Classification and Outcomes of AI-Based Learning Support in Education | AI-based learning support; adaptive learning system; intelligent personal assistants |
-| p008 to p011 | Methodological Scope and Research Objectives of a Meta-Analysis on Emotional AI in Education | meta-analysis effect size; integrated support vs emotional-only support |
+| p007 to p055 | Italy's Historical Role in European Politics, Culture, and Exploration | Italian city-states; Renaissance Italy; Italian maritime republics |
+| p056 to p061 | Key Facts from Italian Architecture, Visual Arts, Literature, and Philosophy | Filippo Brunelleschi dome Florence Cathedral; Dante Alighieri Divine Comedy Italian literature |
+| p062 | Italian Philosophy and Theatre: Key Movements, Figures, and Historical Development | Italian philosophy; Italian theatre history; Maria Montessori philosophy of education |
+| p063 to p068 | Italy's Contributions to Theatre, Music, Fashion, Cinema, and Cuisine | commedia dell'arte; Italian opera origins; Italian neorealism cinema |
+| p069 to p073 | Italian Cuisine, Sports, Olympic Achievements, Holidays, and Festivals | Giro d'Italia cycling; Scuderia Ferrari Formula One; Venice Film Festival |
 
-A section's summary is its title and a list of claims, 187 in this index, each resting on a verbatim quote of the chunk it names. Two claims of the first section:
+A section's summary is its title and a list of claims, 345 in this index, each resting on a verbatim quote of the chunk it names. Two claims of topic 1, quoting the article:
 
 ```json
-{"text": "Integrated cognitive and emotional support produced a large effect on knowledge acquisition (g = 0.88, 95% CI [0.36, 1.40]).",
- "evidence": [{"chunk_id": "p000", "quote": "Integrated cognitive and emotional support showed a large effect on knowledge acquisition (g = 0.88, 95%\nCI [0.36, 1.40])"}]}
-{"text": "Evidence for emotional-only support is limited to two studies.",
- "evidence": [{"chunk_id": "p001", "quote": "Evidence for emotional-only support is limited (two studies)."}]}
+{"text": "Italy is officially the Italian Republic and is located in Southern and Western Europe.",
+ "evidence": [{"chunk_id": "p000", "quote": "Italy, officially the Italian Republic, is a country in Southern and Western Europe."}]}
+{"text": "Italy shares land borders with France to the west; Switzerland and Austria to the north; Slovenia to the east; and the enclaves of Vatican City and San Marino.",
+ "evidence": [{"chunk_id": "p000", "quote": "Italy shares land borders with France to the west; Switzerland and Austria to the north; Slovenia to the east; and the two enclaves of Vatican City and San Marino."}]}
 ```
 
-Topic 1 is one topic for almost the whole article: the grouping set apart only the affiliations, as described above. The claims are the index's material, not prose: an application writes its answer from the claims a search returns, with their chunk IDs as sources.
+The claims are the index's material, not prose: an application writes its answer from the claims a search returns, with their chunk IDs as sources. The same model on a 38-page meta-analysis verified 18 of its 25 sections on the first run: a section it could not quote verbatim in three attempts keeps its chunk IDs and holds no summary, as described above.
 
 ## Python API
 

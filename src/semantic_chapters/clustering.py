@@ -53,8 +53,10 @@ def group_passages(
     compact = pdist(vectors, metric="cosine")
     distances = squareform(compact)
     candidates = range(lower_topics, upper_topics + 1)
-    # scipy's cut_tree writes the all-singleton cut right only as its first column: ask from the most groups down
-    partitions = cut_tree(linkage(compact, method="average"), n_clusters=list(reversed(candidates)))[:, ::-1]
+    # Ward joins the two groups whose union stays most compact, so a lone outlier cannot hold a cut while the rest is
+    # one group; on unit vectors its Euclidean distance orders pairs as the cosine does. scipy's cut_tree writes the
+    # all-singleton cut right only as its first column: ask from the most groups down
+    partitions = cut_tree(linkage(vectors, method="ward"), n_clusters=list(reversed(candidates)))[:, ::-1]
     scores, spreads = zip(*(_scores(labels, distances, count) for labels, count in zip(
         partitions.T, candidates, strict=True,
     )), strict=True)
