@@ -281,7 +281,10 @@ class _IndexBuild:
         for number, claim in enumerate(summary.claims, start=1):
             for evidence in claim.evidence:
                 quote = _comparable(evidence.quote)
-                source = _comparable(self.passages[evidence.chunk_id].text) if evidence.chunk_id in member_ids else ""
+                if not quote or evidence.chunk_id not in member_ids:  # nothing left to find, or no chunk to find it in
+                    unquoted.append(number)
+                    continue
+                source = _comparable(self.passages[evidence.chunk_id].text)
                 if quote not in source:
                     unquoted.append(number)
                 elif len(quote) < shortest and quote != source:

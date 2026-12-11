@@ -198,9 +198,11 @@ class TopicIndexTest(unittest.TestCase):
             {"text": "Fifty cycles.", "evidence": [{"chunk_id": "result", "quote": "The sample withstood 50 cycles."}]},
             {"text": "A setup.", "evidence": [{"chunk_id": "result", "quote": "The sample withstood 40 cycles."}]},
             {"text": "No method.", "evidence": [{"chunk_id": " method ", "quote": "Method and no test setup."}]},
+            {"text": "Elsewhere.", "evidence": [{"chunk_id": "elsewhere", "quote": "\u2014"}]},
+            {"text": "Nothing.", "evidence": [{"chunk_id": "result", "quote": "\u2014 \u2013"}]},
         ]})]
         self.build()
-        self.assertIn("claims 1, 3 require verbatim quotes from their cited source chunks",
+        self.assertIn("claims 1, 3, 4, 5 require verbatim quotes from their cited source chunks",
                       self.provider.requests["summary"][1].prompt)
 
     def test_short_quotes_are_refused_unless_they_are_the_whole_chunk(self):
