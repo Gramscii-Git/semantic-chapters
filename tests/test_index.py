@@ -181,17 +181,25 @@ class TopicIndexTest(unittest.TestCase):
     def test_quotes_match_across_line_breaks_and_typographic_variants(self):
         passages = (Passage(
             chunk_id="pdf", embedding=(1, 0, 0),
-            text="The sample\nwithstood \u201cforty\u201d cy\u00adcles at 20 \u2103 under cognitive\u00adonly\nsupport, as identi-\nfied.",
+            text="The sample\nwithstood \u201cforty\u201d cy\u00adcles at 20 \u2103 under cognitive\u00adonly\nsupport, as identi-\nfied"
+                 " in 2000\u20132025 against COVID-\n19, with a change of \u22125% in strength and -3% in mass.",
         ),)
-        self.provider.overrides["summary"] = [json.dumps({"title": "Endurance protocol", "claims": [{
-            "text": "The sample withstood forty cycles.", "evidence": [{
-                "chunk_id": "pdf",
-                "quote": 'The sample withstood "forty" cycles at 20 \u00b0C under cognitive-only support, as identified',
-            }],
-        }]})]
-        build_index(passages, document=DOCUMENT, settings=SETTINGS, runtime=self.provider.runtime(),
-                    checkpoint=self.checkpoint)
-        self.assertEqual(self.provider.events["summary"], 1)
+        claims = [
+            ('The sample withstood "forty" cycles at 20 \u00b0C under cognitive-only support, as identified', True),
+            ("in 2000-2025 against COVID-19, with a change of -5% in strength", True),
+            ("with a change of 5% in strength", False),
+            ("in strength and -3% in mass", True),
+            ("in strength and 3% in mass", False),
+        ]
+        for quote, matches in claims:
+            with self.subTest(quote=quote):
+                provider, checkpoint = Provider(), self.checkpoint.with_name(f"{len(quote)}.sqlite")
+                provider.overrides["summary"] = [json.dumps({"title": "Endurance protocol", "claims": [{
+                    "text": "The sample withstood forty cycles.", "evidence": [{"chunk_id": "pdf", "quote": quote}],
+                }]})]
+                build_index(passages, document=DOCUMENT, settings=SETTINGS.model_copy(update={"unverified": "mark"}),
+                            runtime=provider.runtime(), checkpoint=checkpoint)
+                self.assertEqual(provider.events["summary"], 1 if matches else 2)  # then the provider's own answer
 
     def test_every_unquoted_claim_is_named_in_one_feedback(self):
         self.provider.overrides["summary"] = [json.dumps({"title": "Endurance protocol", "claims": [
@@ -233,6 +241,13 @@ class TopicIndexTest(unittest.TestCase):
         found = saved.search_summaries((1, 0, .3), embedding_model="encoder", limit=1, min_score=.5)
         self.assertEqual(found[0].topic.chunk_ids, (" method ", "result"))
         self.assertEqual(found[0].topic.summary, "")
+
+        resumed = self.build(SETTINGS.model_copy(update={"unverified": "mark"}))
+        self.assertEqual(resumed.topics[0].sections[0].summary.title, "Endurance protocol")
+        self.assertEqual(self.provider.events["summary"], SETTINGS.max_attempts + 2)  # only the unverified one again
+        self.assertEqual(self.provider.events["verification"], 2)
+        self.build(SETTINGS.model_copy(update={"unverified": "mark"}))
+        self.assertEqual(self.provider.events["summary"], SETTINGS.max_attempts + 2)
 
         self.provider.overrides["summary"] = [unfounded] * SETTINGS.max_attempts
         self.checkpoint = self.checkpoint.with_name("strict.sqlite")

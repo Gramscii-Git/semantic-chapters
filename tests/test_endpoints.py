@@ -1,4 +1,5 @@
 import json
+import re
 import socket
 import time
 import unittest
@@ -95,21 +96,28 @@ class EndpointTest(unittest.TestCase):
             [body["add_special"] for path, body in server.calls if path == "/tokenize"], [False, False, True, False],
         )
 
-    def test_sampling_and_template_arguments_reach_the_server_and_a_cut_off_answer_asks_for_less(self):
+    def test_sampling_request_options_and_template_arguments_reach_the_server_and_a_cut_off_answer_asks_for_less(self):
         def chat(path, body):
             return 200, {"choices": [{"message": {"content": '{"title": "Endur'}, "finish_reason": "length"}]}
 
         with Server(chat) as server:
             config = settings(
                 server.base, sampling={"temperature": 0, "seed": 7}, chat_template_kwargs={"enable_thinking": False},
+                request_options={"disable_fallbacks": True},
             )
             with self.assertRaisesRegex(ModelOutputError, "cut off: write fewer and shorter items"):
                 http_runtime(config).generate(REQUEST)
         body = server.calls[0][1]
-        self.assertEqual((body["temperature"], body["seed"], body["max_tokens"]), (0, 7, 64))
+        self.assertEqual(
+            (body["temperature"], body["seed"], body["max_tokens"], body["disable_fallbacks"]), (0, 7, 64, True),
+        )
         self.assertEqual(body["chat_template_kwargs"], {"enable_thinking": False})
         with self.assertRaisesRegex(ValidationError, "sampling cannot set max_tokens"):
             settings(server.base, sampling={"max_tokens": 4096})
+        with self.assertRaisesRegex(ValidationError, "request_options cannot set model"):
+            settings(server.base, request_options={"model": "other"})
+        with self.assertRaisesRegex(ValidationError, "sampling and request_options both set seed"):
+            settings(server.base, sampling={"seed": 7}, request_options={"seed": 8})
 
     def test_a_silent_server_times_out_and_is_tried_again(self):
         with socket.socket() as silent:
@@ -126,13 +134,14 @@ class EndpointTest(unittest.TestCase):
         pause.assert_called_once_with(1.0)
 
     def test_busy_answers_are_tried_again_and_refusals_are_not(self):
-        answers = [(503, {}), (429, {}), (200, {"data": [{"index": 0, "embedding": [1, 0]}]}), (400, {})]
+        answers = [(503, {}), (429, {}), (200, {"data": [{"index": 0, "embedding": [1, 0]}]})]
+        answers.append((400, {"error": {"message": "the input    is too long"}}))
         with Server(lambda path, body: answers.pop(0)) as server, mock.patch(
             "semantic_chapters.endpoints.time.sleep",
         ) as pause:
             runtime = http_runtime(settings(server.base))
             self.assertEqual(runtime.embed(["text"]), [[1, 0]])
-            with self.assertRaisesRegex(EndpointError, "HTTP 400"):
+            with self.assertRaisesRegex(EndpointError, re.escape('HTTP 400: {"error": {"message": "the input is too long"}}')):
                 runtime.embed(["text"])
         self.assertEqual(len(server.calls), 4)
         self.assertEqual([call.args for call in pause.call_args_list], [(1.0,), (2.0,)])

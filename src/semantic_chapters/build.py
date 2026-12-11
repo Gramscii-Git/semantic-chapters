@@ -40,7 +40,8 @@ from .index import (
     TopicIndex,
 )
 
-_HYPHENATION = re.compile(r"-[^\S\n]*\n\s*")  # a hyphen that ends a line
+_HYPHENATION = re.compile(r"-[^\S\n]*\n\s*(?=(\d)?)")  # a hyphen that ends a line, and the digit after it if any
+_WORD_HYPHEN = re.compile(r"-(?!\d)")  # a hyphen or dash, unless it is a minus sign or joins a digit
 
 
 class _KeywordResponse(Record):
@@ -57,18 +58,19 @@ def _json(value) -> str:
 
 
 def _comparable(text: str) -> str:
-    """Text as a quote and its chunk are compared: in Unicode compatibility form, every quotation mark as ", without
-    hyphens, dashes and invisible formatting characters, without the line break that follows a hyphen, and each other
-    run of whitespace as one space. So a PDF's "cognitive\u00adonly" or "identi-\nfied" match what a reader writes."""
+    """Text as a quote and its chunk are compared: in Unicode compatibility form, every quotation mark as ", every
+    hyphen, dash and minus sign as -, without invisible formatting characters, without the line break that follows a
+    hyphen, without the hyphens and dashes not followed by a digit, and each other run of whitespace as one space. So
+    a PDF's "cognitive\u00adonly" or "identi-\nfied" match what a reader writes, while "-5%" stays apart from "5%"."""
     marks = []
     for char in unicodedata.normalize("NFKC", text):
         kind = unicodedata.category(char)
-        if kind == "Pd" or char == "\u00ad":  # the soft hyphen is a visible hyphen in much extracted text
+        if kind == "Pd" or char in "\u00ad\u2212":  # the soft hyphen is a visible hyphen in much extracted text
             marks.append("-")
         elif kind != "Cf":
             marks.append('"' if kind in ("Pi", "Pf") or char in "'\"" else char)
-    joined = _HYPHENATION.sub("", "".join(marks))
-    return " ".join(joined.replace("-", "").split())
+    joined = _HYPHENATION.sub(lambda line_end: "-" if line_end[1] else "", "".join(marks))
+    return " ".join(_WORD_HYPHEN.sub("", joined).split())
 
 
 def _numbered(numbers: list[int], one: str, many: str) -> str:
@@ -152,7 +154,10 @@ def build_index(
     }
     with open_checkpoint(checkpoint, manifest) as saved:
         topics = tuple(
-            saved.remember(f"topic:{number}", Topic, partial(builder.topic, number, ids, saved))
+            saved.remember(
+                f"topic:{number}", Topic, partial(builder.topic, number, ids, saved),
+                keep=lambda topic: all(section.summary for section in topic.sections),
+            )
             for number, ids in enumerate(builder.grouping.groups, start=1)
         )
     return TopicIndex(
@@ -185,7 +190,9 @@ class _IndexBuild:
             members_key = hashlib.sha256(_json(members).encode()).hexdigest()
             key = f"topic:{number}:section:{batch}:{members_key}"
             try:
-                sections.append(saved.remember(key, Section, partial(self.section, key, members, saved)))
+                sections.append(saved.remember(
+                key, Section, partial(self.section, key, members, saved), keep=lambda section: bool(section.summary),
+            ))
             except (ModelOutputError, InputBudgetError) as error:
                 raise type(error)(f"topic {number}, section {batch}: {error}") from error
         centroid = np.mean([self.vectors[item] for item in ids], axis=0)

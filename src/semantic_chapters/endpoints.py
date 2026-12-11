@@ -9,7 +9,15 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from pydantic import AnyHttpUrl, Field, StrictFloat, StrictInt, field_validator
+from pydantic import (
+    AnyHttpUrl,
+    Field,
+    StrictFloat,
+    StrictInt,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 from .generation import GenerationRequest, ModelOutputError, Runtime
 from .index import Record, Text
@@ -29,14 +37,23 @@ class Endpoint(Record):
     timeout: Annotated[float, Field(gt=0)] = 600.0  # seconds an attempt may wait for the server
     retries: Annotated[int, Field(ge=0, strict=True)] = 3  # further attempts after a network error or a busy server
     sampling: dict[Text, StrictInt | StrictFloat] = Field(default_factory=dict)  # temperature, top_p, seed: as given
+    # the provider's own fields, sent with each request to `url`: Regolo's {"disable_fallbacks": true} keeps it from
+    # answering with another model
+    request_options: dict[Text, Any] = Field(default_factory=dict)
     chat_template_kwargs: dict[Text, Any] = Field(default_factory=dict)  # sent with each chat request and count
 
-    @field_validator("sampling")
+    @field_validator("sampling", "request_options")
     @classmethod
-    def check_sampling(cls, value: dict) -> dict:
+    def check_fields(cls, value: dict, info: ValidationInfo) -> dict:
         if FIXED & value.keys():
-            raise ValueError(f"sampling cannot set {', '.join(sorted(FIXED & value.keys()))}")
+            raise ValueError(f"{info.field_name} cannot set {', '.join(sorted(FIXED & value.keys()))}")
         return value
+
+    @model_validator(mode="after")
+    def check_apart(self) -> "Endpoint":
+        if shared := self.sampling.keys() & self.request_options.keys():
+            raise ValueError(f"sampling and request_options both set {', '.join(sorted(shared))}")
+        return self
 
 
 class RuntimeSettings(Record):
@@ -52,6 +69,17 @@ class EndpointError(ValueError):
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+
+def _reason(error: HTTPError) -> str:
+    """The start of what the server said about its error, on one line after a colon; nothing when it said nothing."""
+    try:
+        text = " ".join(error.read(600).decode("utf-8", "replace").split())
+    except OSError:
+        text = ""
+    finally:
+        error.close()
+    return f": {text[:300]}" if text else ""
 
 
 def _call(url: str, payload: dict | None, endpoint: Endpoint) -> dict:
@@ -72,9 +100,9 @@ def _call(url: str, payload: dict | None, endpoint: Endpoint) -> dict:
                 data = json.load(response)
             break
         except HTTPError as error:
-            error.close()
             if error.code not in TRANSIENT or attempt == endpoint.retries:
-                raise EndpointError(f"{endpoint.model}: server returned HTTP {error.code}") from error
+                raise EndpointError(f"{endpoint.model}: server returned HTTP {error.code}{_reason(error)}") from error
+            error.close()
         except (URLError, OSError, HTTPException) as error:  # refused, reset, timed out or cut short
             if attempt == endpoint.retries:
                 raise EndpointError(f"{endpoint.model}: no answer from {url} in {attempt + 1} attempts") from error
@@ -118,7 +146,8 @@ def http_runtime(
     def generate(request: GenerationRequest) -> str:
         endpoint = chat_endpoint(request)
         payload = {
-            **_chat(request, endpoint), **endpoint.sampling, "max_tokens": request.max_output_tokens,
+            **_chat(request, endpoint), **endpoint.sampling, **endpoint.request_options,
+            "max_tokens": request.max_output_tokens,
         }
         reply = _call(str(endpoint.url), payload, endpoint)
         try:
@@ -148,7 +177,7 @@ def http_runtime(
 
     def embed(texts: list[str]) -> list[list[float]]:
         endpoint = config.embeddings
-        reply = _call(str(endpoint.url), {"model": endpoint.model, "input": texts}, endpoint)
+        reply = _call(str(endpoint.url), {**endpoint.request_options, "model": endpoint.model, "input": texts}, endpoint)
         try:
             entries = sorted(reply["data"], key=lambda item: item["index"])
             if [entry["index"] for entry in entries] != list(range(len(texts))):
