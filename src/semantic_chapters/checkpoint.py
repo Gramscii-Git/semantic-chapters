@@ -19,11 +19,17 @@ class Checkpoint:
     def __init__(self, database: sqlite3.Connection):
         self.database = database
 
-    def remember(self, key: str, schema: type[T], produce: Callable[[], T]) -> T:
+    def remember(
+        self, key: str, schema: type[T], produce: Callable[[], T], *, keep: Callable[[T], bool] = lambda value: True,
+    ) -> T:
+        """The stage saved under `key`, else the one `produce` makes, saved unless `keep` refuses it: a refused stage,
+        such as an unverified section, is produced again by the next build on this checkpoint."""
         row = self.database.execute("SELECT payload FROM stages WHERE key = ?", (key,)).fetchone()
         if row is not None:
             return schema.model_validate_json(row[0])
         value = produce()
+        if not keep(value):
+            return value
         with self.database:
             self.database.execute("INSERT INTO stages VALUES (?, ?)", (key, value.model_dump_json()))
         return value
