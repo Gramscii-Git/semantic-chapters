@@ -178,6 +178,19 @@ class TopicIndexTest(unittest.TestCase):
             for request in requests:
                 self.assertLessEqual(self.provider.count(request) + request.max_output_tokens, 240)
 
+    def test_the_topic_title_comes_from_the_section_closest_in_direction_whatever_its_size(self):
+        passages = (  # one long passage off the topic's direction makes a section alone, as a page of references does
+            Passage(chunk_id="invoice", text="The invoice covers April. " + "source " * 20, embedding=(1, 0, .5)),
+            Passage(chunk_id=" method ", text="Method and test setup.", embedding=(1, .6, 0)),
+            Passage(chunk_id="result", text="The sample withstood 40 cycles.", embedding=(1, -.6, 0)),
+        )
+        settings = SETTINGS.model_copy(update={"max_topics": 1, "context_window": 390})
+        index = build_index(passages, document=DOCUMENT, settings=settings, runtime=self.provider.runtime(),
+                            checkpoint=self.checkpoint)
+        topic = index.topics[0]
+        self.assertEqual([section.chunk_ids for section in topic.sections], [("invoice",), (" method ", "result")])
+        self.assertEqual(topic.title, "Endurance protocol")
+
     def test_quotes_match_across_line_breaks_and_typographic_variants(self):
         passages = (Passage(
             chunk_id="pdf", embedding=(1, 0, 0),

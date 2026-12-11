@@ -198,10 +198,13 @@ class _IndexBuild:
                 raise type(error)(f"topic {number}, section {batch}: {error}") from error
         centroid = np.mean([self.vectors[item] for item in ids], axis=0)
         verified = [section for section in sections if section.summary]
-        representative = max(
-            verified, key=lambda section: np.mean([self.vectors[item] for item in section.chunk_ids], axis=0) @ centroid,
-            default=None,
-        )
+
+        def closeness(section: Section) -> float:
+            """The cosine of the section's mean with the topic's: a section of one passage has no head start."""
+            mean = np.mean([self.vectors[item] for item in section.chunk_ids], axis=0)
+            return float(mean @ centroid / np.linalg.norm(mean))
+
+        representative = max(verified, key=closeness, default=None)
         title = representative.summary.title if representative else None
         return Topic(
             number=number, title=title, chunk_ids=ids, sections=tuple(sections),
