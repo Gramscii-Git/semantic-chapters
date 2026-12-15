@@ -1,6 +1,6 @@
 # Semantic Chapters
 
-![semantic-chapters group on the example passages: four passages split into two topics](https://raw.githubusercontent.com/Gramscii-Git/semantic-chapters/main/docs/demo.gif)
+![semantic-chapters on Wikipedia's article on Italy, 74 passages: the build of the real example below resumes from its checkpoint with eight topics and no unverified section; jq lists topics 4 and 8 with their sections and chunk IDs, then a claim with its verbatim quote of chunk p056; a search for who designed the dome of Florence Cathedral ranks topic 4 first and returns its chunk IDs](https://raw.githubusercontent.com/Gramscii-Git/semantic-chapters/main/docs/demo.gif)
 
 [![PyPI version](https://img.shields.io/pypi/v/gramscii-semantic-chapters)](https://pypi.org/project/gramscii-semantic-chapters/)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue)](https://pypi.org/project/gramscii-semantic-chapters/)
