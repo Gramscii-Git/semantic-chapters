@@ -43,7 +43,8 @@ ANSI = {30: (125, 133, 146), 31: (232, 125, 133), 32: (152, 200, 125), 33: (230,
 ANSI.update({code + 60: colour for code, colour in ANSI.items()})
 LIGHTS = ((237, 106, 94), (245, 191, 79), (98, 197, 84))
 
-TYPED_PER_FRAME, TYPING_MS, BEFORE_MS, ENTER_MS = 4, 40, 300, 200
+TYPED_PER_FRAME, TYPING_MS, BEFORE_MS, ENTER_MS = 3, 50, 500, 300
+READ_MS, READ_ROW_MS = 2500, 300  # how long an output stays: time to read it, longer for a longer output
 SGR = re.compile(r"\x1b\[([0-9;]*)m")
 
 
@@ -198,7 +199,7 @@ def main() -> None:
         for length in range(TYPED_PER_FRAME, len(command) + TYPED_PER_FRAME, TYPED_PER_FRAME):
             show(command_rows(command[:length]), TYPING_MS)
         show(command_rows(command), ENTER_MS)
-        show(command_rows(command) + rows + [(False, []), (True, [])], 1200 + 100 * len(rows))  # time to read it
+        show(command_rows(command) + rows + [(False, []), (True, [])], READ_MS + READ_ROW_MS * len(rows))
         finals.append(frames[-1])
 
     sheet = Image.new("RGB", (WIDTH, screen.height * len(finals)))
