@@ -1,5 +1,7 @@
 # Semantic Chapters
 
+![semantic-chapters group on the example passages: four passages split into two topics](https://raw.githubusercontent.com/Gramscii-Git/semantic-chapters/main/docs/demo.gif)
+
 [![PyPI version](https://img.shields.io/pypi/v/gramscii-semantic-chapters)](https://pypi.org/project/gramscii-semantic-chapters/)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue)](https://pypi.org/project/gramscii-semantic-chapters/)
 
