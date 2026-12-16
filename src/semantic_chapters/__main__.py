@@ -139,7 +139,6 @@ def _search(args) -> None:
     index = TopicIndex.model_validate_json(args.index.read_bytes())
     if runtime.embedding_model != index.embedding_model:
         raise ValueError("runtime and index must use the same embedding model")
-    runtime.count_embedding_tokens(args.query)
     query = tuple(unit_vectors(runtime.embed([args.query]), 1)[0])
     for match in index.search_summaries(
         query, embedding_model=runtime.embedding_model, limit=args.limit, min_score=args.min_score,

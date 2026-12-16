@@ -179,6 +179,10 @@ def http_runtime(
 
     def embed(texts: list[str]) -> list[list[float]]:
         endpoint = config.embeddings
+        if embedding_context_window is None:  # nothing compared these texts with a window: the server's limit holds
+            for text in texts:
+                if embedding_tokens(text) > (limit := checked_window(endpoint, None)):
+                    raise EndpointError(f"{endpoint.model}: embedding input exceeds server limit {limit}")
         payload = {**endpoint.request_options, "model": endpoint.model, "input": texts}
         reply = _call(str(endpoint.url), payload, endpoint)
         try:
@@ -195,12 +199,8 @@ def http_runtime(
             count = llama_count(endpoint, text, add_special=True)
         else:
             count = vllm_count(endpoint, {"model": endpoint.model, "prompt": text, "add_special_tokens": True})
-        limit = checked_window(endpoint, embedding_context_window)
-        # a caller that configured a window compares the count with it, and may cut the text: only without one is the
-        # server's limit enforced here
-        if embedding_context_window is None and count > limit:
-            raise EndpointError(f"{endpoint.model}: embedding input exceeds server limit {limit}")
-        return count
+        checked_window(endpoint, embedding_context_window)
+        return count  # even past the server's limit: a build compares it with its window and cuts the text
 
     def llama_count(endpoint: Endpoint, text: str, *, add_special: bool) -> int:
         reply = _call(str(endpoint.tokenize_url), {"content": text, "add_special": add_special}, endpoint)

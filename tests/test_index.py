@@ -15,6 +15,8 @@ from semantic_chapters import (
     TopicIndex,
     build_index,
 )
+from semantic_chapters.build import _KeywordResponse
+from semantic_chapters.generation import GenerationRequest, ModelOutputError, checked_output
 
 DOCUMENT = Document(
     document_id=" report ", source_language="Italian", output_language="English",
@@ -241,6 +243,23 @@ class TopicIndexTest(unittest.TestCase):
         self.assertTrue(all(len(piece) <= 1024 for piece in pieces))
         self.assertEqual(len(pieces), 4)  # the title, two full cuts, and the line's end with the keyword
         self.assertEqual("".join(pieces).replace("\n", ""), "Endurance protocol" + text + "stress test")
+
+    def test_a_feedback_too_long_for_the_context_is_shortened_until_the_request_fits(self):
+        prompts = []
+
+        def request_for(feedback):
+            prompts.append(f"Summarize the passages. {feedback}".strip())
+            return GenerationRequest(" writer ", "keywords", prompts[-1], {}, max_output_tokens=10)
+
+        def check(answer):
+            if len(prompts) == 1:
+                raise ModelOutputError("the answer " + "names a claim " * 30 + "end")
+
+        settings = SETTINGS.model_copy(update={"context_window": 30, "max_output_tokens": 10})
+        self.assertTrue(checked_output(self.provider.runtime(), settings, request_for, _KeywordResponse, check))
+        self.assertLessEqual(len(prompts[-1].split()) + 10, 30)
+        self.assertTrue(prompts[-1].startswith("Summarize the passages. the answer names a claim"))
+        self.assertTrue(prompts[-1].endswith("..."))
 
     def test_the_feedback_names_the_rejected_title_and_the_claims_of_every_verification_batch(self):
         rows = [f"Row {i} of the table reports that batch {i} passed the endurance trial." for i in range(8)]

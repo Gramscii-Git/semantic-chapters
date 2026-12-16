@@ -8,7 +8,9 @@ from pathlib import Path
 from threading import Thread
 from typing import ClassVar
 
-from semantic_chapters import TopicIndex
+from semantic_chapters import TopicIndex, build_index
+from semantic_chapters.__main__ import BuildInput
+from semantic_chapters.endpoints import RuntimeSettings, http_runtime
 
 PROJECT = Path(__file__).resolve().parents[1]
 
@@ -61,6 +63,9 @@ class CommandTest(unittest.TestCase):
     def test_a_summary_longer_than_the_embedding_server_reads_is_embedded_in_pieces(self):
         self.served(self.exercise_pieces)
 
+    def test_a_build_from_python_without_an_embedding_window_embeds_a_long_summary_in_pieces(self):
+        self.served(self.exercise_pieces_from_python)
+
     def served(self, exercise):
         with tempfile.TemporaryDirectory() as temporary, ThreadingHTTPServer(("127.0.0.1", 0), ModelServer) as server:
             worker = Thread(target=server.serve_forever)
@@ -100,6 +105,20 @@ class CommandTest(unittest.TestCase):
         )
         self.assertEqual(result["unverified_sections"], 0)
         # title, claim and keyword hold eight words: two pieces of whole lines, then the keyword on its own
+        self.assertEqual(
+            ModelServer.embedded, ["Fatigue testing", "The sample completed the test.\nfatigue", "fatigue"],
+        )
+
+    def exercise_pieces_from_python(self, directory: Path, port: int):
+        runtime, data = self.inputs(directory, port, tokenize="/tokenize/short", embedding_context_window=6)
+        request = BuildInput.model_validate_json(data.read_bytes())
+        ModelServer.embedded.clear()
+        index = build_index(
+            request.passages, document=request.document, settings=request.settings,
+            runtime=http_runtime(RuntimeSettings.model_validate_json(runtime.read_bytes())),
+            checkpoint=directory / "build.sqlite",
+        )
+        self.assertIsNotNone(index.topics[0].sections[0].summary)
         self.assertEqual(
             ModelServer.embedded, ["Fatigue testing", "The sample completed the test.\nfatigue", "fatigue"],
         )

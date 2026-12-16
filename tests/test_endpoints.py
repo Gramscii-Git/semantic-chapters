@@ -96,16 +96,18 @@ class EndpointTest(unittest.TestCase):
             [body["add_special"] for path, body in server.calls if path == "/tokenize"], [False, False, True, False],
         )
 
-    def test_a_text_longer_than_the_embedder_reads_is_counted_for_the_caller_that_configured_a_window(self):
+    def test_a_text_longer_than_the_embedder_reads_is_counted_and_refused_only_when_sent(self):
         def short(path, body):
             return (200, {"default_generation_settings": {"n_ctx": 4}}) if path == "/props" else llama_cpp(path, body)
 
         with Server(short) as server:
             config = settings(server.base, "llama.cpp")
-            # the build cuts such a text into pieces, so it needs the count and not a refusal
+            # the build cuts such a text into pieces, so it needs the count and not a refusal, with or without a window
             self.assertEqual(http_runtime(config, embedding_context_window=4).count_embedding_tokens("a b c d e"), 5)
+            self.assertEqual(http_runtime(config).count_embedding_tokens("a b c d e"), 5)
             with self.assertRaisesRegex(EndpointError, "embedding input exceeds server limit 4"):
-                http_runtime(config).count_embedding_tokens("a b c d e")
+                http_runtime(config).embed(["a b", "a b c d e"])
+        self.assertNotIn("/v1/embeddings", [path for path, body in server.calls])
 
     def test_sampling_request_options_and_template_arguments_reach_the_server_and_a_cut_off_answer_asks_for_less(self):
         def chat(path, body):
@@ -151,7 +153,7 @@ class EndpointTest(unittest.TestCase):
         with Server(lambda path, body: answers.pop(0)) as server, mock.patch(
             "semantic_chapters.endpoints.time.sleep",
         ) as pause:
-            runtime = http_runtime(settings(server.base))
+            runtime = http_runtime(settings(server.base), embedding_context_window=1024)  # counted by the caller
             self.assertEqual(runtime.embed(["text"]), [[1, 0]])
             refusal = re.escape('HTTP 400: {"error": {"message": "the input is too long"}}')
             with self.assertRaisesRegex(EndpointError, refusal):
