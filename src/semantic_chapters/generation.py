@@ -71,9 +71,12 @@ def checked_output(
     settings: IndexSettings,
     request_for: Callable[[str], GenerationRequest],
     output: type[T],
-    check: Callable[[T], None] | None = None,
+    check: Callable[[T], T | None] | None = None,
+    *,
+    feedback: str = "",
 ) -> T:
-    feedback = ""
+    """A valid answer to the request, asked again with what was wrong until one passes `check`, which may return the
+    answer it made right; `feedback` is what the first request is told."""
     for attempt in range(1, settings.max_attempts + 1):
         request, shown = request_for(feedback), feedback
         # sections are packed for a request without feedback: a feedback the context cannot hold is shortened, and
@@ -91,7 +94,7 @@ def checked_output(
             fenced = _FENCE.fullmatch(cleaned)
             result = output.model_validate_json(fenced[1] if fenced else cleaned)
             if check is not None:
-                check(result)
+                result = check(result) or result
         except (ValidationError, ModelOutputError) as error:
             feedback = _validation_feedback(error)
             if attempt == settings.max_attempts:

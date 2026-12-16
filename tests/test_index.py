@@ -72,6 +72,8 @@ class Provider:
             })
         if request.task == "verification":
             return '{"title_supported": true, "unsupported_claims": []}'
+        if request.task == "title":
+            return '{"title": "Retitled protocol"}'
         return '{"keywords": ["stress test"]}' if "Endurance protocol" in request.prompt else '{"keywords": ["VAT"]}'
 
     def embed(self, texts):
@@ -105,7 +107,9 @@ class TopicIndexTest(unittest.TestCase):
 
     def test_summary_search_preserves_opaque_ids_and_canonicalizes_model_names(self):
         index = TopicIndex.model_validate_json(self.build().model_dump_json())
-        result = index.search_summaries((1, 0, .3), embedding_model=" encoder ", limit=3, min_score=.5)
+        result = index.search_summaries(
+            (1, 0, .3), embedding_model=" encoder ", limit=3, min_score=.5, rank="sections",
+        )
         self.assertEqual(len(result), 1)
         self.assertEqual(index.document.document_id, " report ")
         self.assertEqual(result[0].topic.chunk_ids, (" method ", "result"))
@@ -234,8 +238,21 @@ class TopicIndexTest(unittest.TestCase):
         by_claims = index.search_summaries((1, 0, .3), embedding_model="encoder", limit=2, min_score=-1, rank="claims")
         for match in by_claims:
             self.assertAlmostEqual(match.score, 1.0, places=6)
-        by_sections = index.search_summaries((1, 0, .3), embedding_model="encoder", limit=2, min_score=-1)
+        by_sections = index.search_summaries(
+            (1, 0, .3), embedding_model="encoder", limit=2, min_score=-1, rank="sections",
+        )
         self.assertLess(by_sections[1].score, .1)
+        # with claim vectors a topic is scored by the mean of its closest section and its closest claim
+        by_default = index.search_summaries((1, 0, .3), embedding_model="encoder", limit=2, min_score=-1)
+        self.assertEqual(by_default, index.search_summaries(
+            (1, 0, .3), embedding_model="encoder", limit=2, min_score=-1, rank="both",
+        ))
+        sections = {match.topic.number: match.score for match in by_sections}
+        claims = {match.topic.number: match.score for match in by_claims}
+        self.assertEqual([match.topic.number for match in by_default], [1, 2])
+        for match in by_default:
+            number = match.topic.number
+            self.assertAlmostEqual(match.score, (sections[number] + claims[number]) / 2, places=6)
         with self.assertRaisesRegex(ValueError, "rank"):
             index.search_summaries((1, 0, .3), embedding_model="encoder", limit=2, min_score=-1, rank="words")
         self.checkpoint = self.checkpoint.with_name("without.sqlite")
@@ -245,6 +262,10 @@ class TopicIndexTest(unittest.TestCase):
             without.search_claims((1, 0, .3), embedding_model="encoder", limit=1, min_score=-1)
         with self.assertRaisesRegex(ValueError, message):
             without.search_summaries((1, 0, .3), embedding_model="encoder", limit=1, min_score=-1, rank="claims")
+        self.assertEqual(  # without them, by its closest section
+            without.search_summaries((1, 0, .3), embedding_model="encoder", limit=2, min_score=-1),
+            without.search_summaries((1, 0, .3), embedding_model="encoder", limit=2, min_score=-1, rank="sections"),
+        )
 
     def test_keywords_are_embedded_as_queries_and_the_rest_as_documents(self):
         queries = []
@@ -364,6 +385,33 @@ class TopicIndexTest(unittest.TestCase):
             'verification rejected the title "Endurance protocol" and claim 5 ("Batch 4 passed.") as unsupported by its'
             " evidence", self.provider.requests["summary"][1].prompt,
         )
+
+    def test_a_rejected_title_is_written_again_from_the_verified_claims(self):
+        built = self.build()
+        summaries = self.provider.events["summary"]
+        self.provider = Provider()
+        self.checkpoint.unlink()
+        self.provider.overrides["verification"] = ['{"title_supported": false, "unsupported_claims": []}']
+        index = self.build()
+        self.assertEqual(self.provider.events["summary"], summaries)  # no summary written again for a title
+        self.assertEqual(self.provider.events["title"], 1)
+        request = self.provider.requests["title"][0].prompt
+        self.assertIn('verification rejected the title "Endurance protocol"', request)
+        self.assertIn("The sample withstood 40 cycles.", request)
+        first, again = built.topics[0].sections[0].summary, index.topics[0].sections[0].summary
+        self.assertEqual(again.title, "Retitled protocol")
+        self.assertEqual(again.claims, first.claims)
+        # the new title is verified with the claims it was written from
+        self.assertIn("Retitled protocol", self.provider.requests["verification"][1].prompt)
+
+    def test_a_title_rejected_on_every_attempt_writes_the_summary_again(self):
+        self.provider.overrides["verification"] = [
+            '{"title_supported": false, "unsupported_claims": []}',
+            *['{"title_supported": false, "unsupported_claims": []}'] * SETTINGS.max_attempts,
+        ]
+        self.build()
+        self.assertEqual(self.provider.events["title"], SETTINGS.max_attempts)
+        self.assertIn("title failed after", self.provider.requests["summary"][1].prompt)
 
     def test_exact_quote_and_verifier_rejection_require_regeneration(self):
         self.provider.overrides["summary"] = [json.dumps({
@@ -506,7 +554,7 @@ class TopicIndexTest(unittest.TestCase):
         )
         self.assertEqual(index.topics[1].title, "Invoice aggregate")
         saved = TopicIndex.model_validate_json(index.model_dump_json())
-        found = saved.search_summaries((1, 0, .3), embedding_model="encoder", limit=1, min_score=.5)
+        found = saved.search_summaries((1, 0, .3), embedding_model="encoder", limit=1, min_score=.5, rank="sections")
         self.assertEqual(found[0].topic.chunk_ids, (" method ", "result"))
         self.assertEqual(found[0].topic.summary, "")
 

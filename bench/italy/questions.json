@@ -157,6 +157,451 @@
    "chunk_ids": [
     "p056"
    ]
+  },
+  {
+   "question": "Roughly how many islands belong to Italy?",
+   "chunk_ids": [
+    "p000"
+   ]
+  },
+  {
+   "question": "Which tribe, living in what is now Calabria, may have given Italy its name through an Ancient Greek term?",
+   "chunk_ids": [
+    "p002"
+   ]
+  },
+  {
+   "question": "In what year did Italian men gain universal suffrage?",
+   "chunk_ids": [
+    "p014"
+   ]
+  },
+  {
+   "question": "Under which Roman emperor did Malta and the large Tyrrhenian islands become part of Italy?",
+   "chunk_ids": [
+    "p003"
+   ]
+  },
+  {
+   "question": "When was Cisalpine Gaul formally incorporated into the administrative unit of Roman Italy?",
+   "chunk_ids": [
+    "p003"
+   ]
+  },
+  {
+   "question": "In what year was the city of Rome founded according to tradition?",
+   "chunk_ids": [
+    "p005",
+    "p072"
+   ]
+  },
+  {
+   "question": "When did the Romans overthrow their kings and set up a republic?",
+   "chunk_ids": [
+    "p005"
+   ]
+  },
+  {
+   "question": "Under which emperor did the Roman Empire reach its largest size?",
+   "chunk_ids": [
+    "p006"
+   ]
+  },
+  {
+   "question": "How many square kilometres did the Roman Empire cover at its peak?",
+   "chunk_ids": [
+    "p006"
+   ]
+  },
+  {
+   "question": "In what year did the plague kill perhaps one third of Italians?",
+   "chunk_ids": [
+    "p008"
+   ]
+  },
+  {
+   "question": "Who took Sicily from its Arab rulers in the late 11th century?",
+   "chunk_ids": [
+    "p008"
+   ]
+  },
+  {
+   "question": "When did Constantinople fall to the Ottoman Turks?",
+   "chunk_ids": [
+    "p009"
+   ]
+  },
+  {
+   "question": "After which explorer were the American continents named?",
+   "chunk_ids": [
+    "p009"
+   ]
+  },
+  {
+   "question": "Which republic was the first Italian state to adopt the green, white and red flag?",
+   "chunk_ids": [
+    "p011"
+   ]
+  },
+  {
+   "question": "Which brother-in-law of Napoleon ran southern Italy during the Napoleonic era?",
+   "chunk_ids": [
+    "p011"
+   ]
+  },
+  {
+   "question": "Who founded the Young Italy movement in the 1830s?",
+   "chunk_ids": [
+    "p012"
+   ]
+  },
+  {
+   "question": "Which two territories did Sardinia give up to France under the Plombières Agreement?",
+   "chunk_ids": [
+    "p012"
+   ]
+  },
+  {
+   "question": "Which 1924 treaty gave Fiume to Italy?",
+   "chunk_ids": [
+    "p015"
+   ]
+  },
+  {
+   "question": "How many Italian soldiers lost their lives in the First World War?",
+   "chunk_ids": [
+    "p015"
+   ]
+  },
+  {
+   "question": "On what date did the fighting in Italy stop with the capitulation of German troops?",
+   "chunk_ids": [
+    "p017"
+   ]
+  },
+  {
+   "question": "In what year did Italy join NATO?",
+   "chunk_ids": [
+    "p018"
+   ]
+  },
+  {
+   "question": "Who led the Christian Democrats to their landslide win in 1948?",
+   "chunk_ids": [
+    "p018"
+   ]
+  },
+  {
+   "question": "Who became the first woman to serve as Italy's prime minister?",
+   "chunk_ids": [
+    "p020"
+   ]
+  },
+  {
+   "question": "In what year did voters turn down Matteo Renzi's institutional reforms?",
+   "chunk_ids": [
+    "p020"
+   ]
+  },
+  {
+   "question": "How long is Italy's coastline when the islands are counted?",
+   "chunk_ids": [
+    "p021"
+   ]
+  },
+  {
+   "question": "What is the name of the Italian exclave surrounded by Swiss territory?",
+   "chunk_ids": [
+    "p021"
+   ]
+  },
+  {
+   "question": "What type of climate dominates the Po Valley?",
+   "chunk_ids": [
+    "p023"
+   ]
+  },
+  {
+   "question": "How many animal species are endemic to Italy?",
+   "chunk_ids": [
+    "p024"
+   ]
+  },
+  {
+   "question": "How many species of birds have been recorded in Italy?",
+   "chunk_ids": [
+    "p024"
+   ]
+  },
+  {
+   "question": "Until what year did Italy run nuclear reactors before the programme was ended?",
+   "chunk_ids": [
+    "p026"
+   ]
+  },
+  {
+   "question": "In what year did the Vajont Dam disaster happen?",
+   "chunk_ids": [
+    "p027"
+   ]
+  },
+  {
+   "question": "In which palace does Italy's Chamber of Deputies sit?",
+   "chunk_ids": [
+    "p029"
+   ]
+  },
+  {
+   "question": "How many senators are chosen by Italian citizens who live permanently abroad?",
+   "chunk_ids": [
+    "p029"
+   ]
+  },
+  {
+   "question": "How many of the 400 lower-house seats went to the three largest parties and their coalitions in 2022?",
+   "chunk_ids": [
+    "p030"
+   ]
+  },
+  {
+   "question": "Which criminal organisation is probably the most powerful in Italy?",
+   "chunk_ids": [
+    "p032"
+   ]
+  },
+  {
+   "question": "In what year did Italy become a UN member?",
+   "chunk_ids": [
+    "p032"
+   ]
+  },
+  {
+   "question": "How many Italian soldiers were sent to the UN mission in Lebanon in 2006?",
+   "chunk_ids": [
+    "p033"
+   ]
+  },
+  {
+   "question": "What is the name of the Italian Air Force's aerobatic display team?",
+   "chunk_ids": [
+    "p035"
+   ]
+  },
+  {
+   "question": "In what year was the Italian Air Force established as an independent arm?",
+   "chunk_ids": [
+    "p035"
+   ]
+  },
+  {
+   "question": "How many regions make up Italy?",
+   "chunk_ids": [
+    "p036"
+   ]
+  },
+  {
+   "question": "How many comuni does Italy have?",
+   "chunk_ids": [
+    "p036"
+   ]
+  },
+  {
+   "question": "Which Italian bank may be the longest continuously operating bank on earth?",
+   "chunk_ids": [
+    "p038"
+   ]
+  },
+  {
+   "question": "In what year did Italy start using the euro?",
+   "chunk_ids": [
+    "p039"
+   ]
+  },
+  {
+   "question": "What was Italy's public debt relative to GDP in 2017?",
+   "chunk_ids": [
+    "p039"
+   ]
+  },
+  {
+   "question": "Which two wines are named as Italy's most famous?",
+   "chunk_ids": [
+    "p041"
+   ]
+  },
+  {
+   "question": "What is the top speed of Frecciarossa high-speed trains?",
+   "chunk_ids": [
+    "p042"
+   ]
+  },
+  {
+   "question": "Which airline replaced Alitalia as Italy's flag carrier?",
+   "chunk_ids": [
+    "p042"
+   ]
+  },
+  {
+   "question": "What is the largest underground research facility in the world?",
+   "chunk_ids": [
+    "p044"
+   ]
+  },
+  {
+   "question": "How many international tourist arrivals did Italy receive in 2024?",
+   "chunk_ids": [
+    "p045"
+   ]
+  },
+  {
+   "question": "What was Italy's exact population in 2025?",
+   "chunk_ids": [
+    "p047"
+   ]
+  },
+  {
+   "question": "How many babies were born in Italy in 2023?",
+   "chunk_ids": [
+    "p047"
+   ]
+  },
+  {
+   "question": "How many historical minority languages does Italian law officially recognise?",
+   "chunk_ids": [
+    "p050"
+   ]
+  },
+  {
+   "question": "Since what year has Catholicism not been Italy's official state religion?",
+   "chunk_ids": [
+    "p051"
+   ]
+  },
+  {
+   "question": "In what year was the University of Bologna founded?",
+   "chunk_ids": [
+    "p053"
+   ]
+  },
+  {
+   "question": "What is the median age of the Italian population?",
+   "chunk_ids": [
+    "p048"
+   ]
+  },
+  {
+   "question": "Since what year has the Italian state offered healthcare to everyone through a public system?",
+   "chunk_ids": [
+    "p054"
+   ]
+  },
+  {
+   "question": "Which three sculptures by Michelangelo are cited as his masterpieces?",
+   "chunk_ids": [
+    "p057"
+   ]
+  },
+  {
+   "question": "Which poet at Frederick II's court invented the sonnet?",
+   "chunk_ids": [
+    "p059"
+   ]
+  },
+  {
+   "question": "Which poet started the Dolce Stil Novo?",
+   "chunk_ids": [
+    "p059"
+   ]
+  },
+  {
+   "question": "In what year did Carlo Collodi publish Pinocchio?",
+   "chunk_ids": [
+    "p060"
+   ]
+  },
+  {
+   "question": "Who wrote the Manifesto of Futurism?",
+   "chunk_ids": [
+    "p060"
+   ]
+  },
+  {
+   "question": "Which Italian thinker is credited with the theory of cultural hegemony?",
+   "chunk_ids": [
+    "p062"
+   ]
+  },
+  {
+   "question": "Which Italian educator gave her name to a method of education?",
+   "chunk_ids": [
+    "p062"
+   ]
+  },
+  {
+   "question": "Who is the earliest Italian stage actress whose name we know?",
+   "chunk_ids": [
+    "p063"
+   ]
+  },
+  {
+   "question": "From what year do the oldest documented commedia dell'arte shows date?",
+   "chunk_ids": [
+    "p063"
+   ]
+  },
+  {
+   "question": "Which Italian song festival served as the model for Eurovision?",
+   "chunk_ids": [
+    "p065"
+   ]
+  },
+  {
+   "question": "In what year did Måneskin win Eurovision?",
+   "chunk_ids": [
+    "p065"
+   ]
+  },
+  {
+   "question": "Who is considered the first Italian film director?",
+   "chunk_ids": [
+    "p066"
+   ]
+  },
+  {
+   "question": "What is the best-known Italian silent film?",
+   "chunk_ids": [
+    "p066"
+   ]
+  },
+  {
+   "question": "How many times has Italy won the Oscar for best film not in English?",
+   "chunk_ids": [
+    "p068"
+   ]
+  },
+  {
+   "question": "What nickname did Rome earn in the 1950s thanks to its film studios?",
+   "chunk_ids": [
+    "p068"
+   ]
+  },
+  {
+   "question": "How many Michelin-starred restaurants are there in Italy?",
+   "chunk_ids": [
+    "p069"
+   ]
+  },
+  {
+   "question": "In which month does the Giro d'Italia take place?",
+   "chunk_ids": [
+    "p071"
+   ]
+  },
+  {
+   "question": "In what year did Rome host the Summer Olympic Games?",
+   "chunk_ids": [
+    "p072"
+   ]
   }
  ]
 }

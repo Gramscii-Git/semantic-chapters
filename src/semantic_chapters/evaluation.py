@@ -28,7 +28,8 @@ def evaluate(
     """Where the answer to each question first appears when the index is searched for it: in its topics, and in the
     passages themselves when they are given, so the index can be compared with searching the passages directly. A
     rank is the position of the first result that holds one of the question's chunks. With claim vectors, the chunks
-    cited by the closest claims are ranked too, and so are the topics, by their closest claim."""
+    cited by the closest claims are ranked too, and the topics are ranked by their closest claim and by the mean of the
+    two. The thresholds count the first topics of the ranking search uses."""
     _check_held(questions, {item for topic in index.topics for item in topic.chunk_ids}, "the index does not hold")
     if passages is not None:  # passages of another document would leave answers unfindable, in silence
         _check_held(questions, {item.chunk_id for item in passages}, "the passages do not hold")
@@ -39,14 +40,26 @@ def evaluate(
         raise ValueError(f"query embeddings must have the index's dimension, {dimension}")
     queries = unit_vectors(query_embeddings, len(questions))
 
-    first_topics, topic_ranks = [], []
-    for question, query in zip(questions, queries, strict=True):
-        matches = index.search_summaries(
-            tuple(query), embedding_model=index.embedding_model, limit=len(index.topics), min_score=-1,
-        )
-        first_topics.append(matches[0])
-        topic_ranks.append(_rank([match.topic.chunk_ids for match in matches], question.chunk_ids))
-    methods = {"topics": _measures(topic_ranks, [len(match.topic.chunk_ids) for match in first_topics])}
+    methods, first_topics, topic_ranks = {}, {}, {}
+    for rank in ("sections", "claims", "both") if index.holds_claim_embeddings else ("sections",):
+        firsts, ranks, most = [], [], []
+        for question, query in zip(questions, queries, strict=True):
+            matches = index.search_summaries(
+                tuple(query), embedding_model=index.embedding_model, limit=len(index.topics), min_score=-1,
+                rank=rank,
+            )
+            firsts.append(matches[0])
+            ranks.append(_rank([match.topic.chunk_ids for match in matches], question.chunk_ids))
+            held = [len(set(question.chunk_ids) & set(match.topic.chunk_ids)) for match in matches]
+            most.append(held[0] == max(held))  # for a question answered in many passages: the topic holding most
+        name = {"sections": "topics_by_section", "claims": "topics_by_claim", "both": "topics_by_both"}[rank]
+        methods[name] = {
+            **_measures(ranks, [len(match.topic.chunk_ids) for match in firsts]),
+            "holds_most": round(sum(most) / len(most), 4),
+        }
+        first_topics[rank], topic_ranks[rank] = firsts, ranks
+    shown = "both" if index.holds_claim_embeddings else "sections"  # as search ranks topics
+    first_topics, topic_ranks = first_topics[shown], topic_ranks[shown]
 
     if passages is not None:
         vectors = unit_vectors([item.embedding for item in passages], len(passages))
@@ -69,16 +82,6 @@ def evaluate(
             cited = dict.fromkeys(evidence.chunk_id for match in matches for evidence in match.claim.evidence)
             ranks.append(_rank([(item,) for item in cited], question.chunk_ids))
         methods["claims"] = _measures(ranks, [1] * len(questions))
-
-        firsts, ranks = [], []
-        for question, query in zip(questions, queries, strict=True):
-            matches = index.search_summaries(
-                tuple(query), embedding_model=index.embedding_model, limit=len(index.topics), min_score=-1,
-                rank="claims",
-            )
-            firsts.append(len(matches[0].topic.chunk_ids))
-            ranks.append(_rank([match.topic.chunk_ids for match in matches], question.chunk_ids))
-        methods["topics_by_claim"] = _measures(ranks, firsts)
 
     return {
         "questions": len(questions),

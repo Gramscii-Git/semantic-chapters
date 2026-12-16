@@ -221,25 +221,29 @@ class TopicIndex(Record):
 
     def search_summaries(
         self, query_embedding: Embedding, *, embedding_model: str, limit: int, min_score: float,
-        rank: Literal["sections", "claims"] = "sections",
+        rank: Literal["auto", "sections", "claims", "both"] = "auto",
     ) -> list[SummaryMatch]:
-        """Rank topics by their best section vector, or by their best claim with rank "claims", and return those
-        above the caller's floor. A section without claim vectors takes part in a claim ranking by its own vector."""
-        if rank not in ("sections", "claims"):
-            raise ValueError('rank must be "sections" or "claims"')
+        """Rank topics by the closeness of their best section vector, of their best claim, or the mean of the two
+        ("both"), and return those above the caller's floor; "auto" is "both" when the index holds claim vectors and
+        "sections" otherwise. A section without claim vectors stands for its claims with its own vector."""
+        if rank not in ("auto", "sections", "claims", "both"):
+            raise ValueError('rank must be "auto", "sections", "claims" or "both"')
+        if rank == "auto":  # on the Italy bench the mean finds facts as the claims do, and themes as the sections do
+            rank = "both" if self.holds_claim_embeddings else "sections"
         query = self._query(query_embedding, embedding_model, limit, min_score)
-        if rank == "claims" and not self.holds_claim_embeddings:
+        if rank != "sections" and not self.holds_claim_embeddings:
             raise ValueError(NO_CLAIM_EMBEDDINGS)
         scores = []
         for topic in self.topics:
-            best = []
+            sections, claims = [], []
             for section in topic.sections:
-                if rank == "claims" and section.claim_embeddings is not None:
-                    vectors = decode_vectors(section.claim_embeddings, len(query))
-                else:
-                    vectors = unit_vectors([section.embedding], 1)
-                best.append((vectors @ query).max())
-            scores.append(float(np.clip(max(best), -1.0, 1.0)))
+                own = float(unit_vectors([section.embedding], 1)[0] @ query)
+                sections.append(own)
+                claims.append(own if section.claim_embeddings is None else float(
+                    (decode_vectors(section.claim_embeddings, len(query)) @ query).max(),
+                ))
+            score = {"sections": max(sections), "claims": max(claims), "both": (max(sections) + max(claims)) / 2}[rank]
+            scores.append(float(np.clip(score, -1.0, 1.0)))
         order = np.argsort(-np.asarray(scores), kind="stable")
         return [
             SummaryMatch(topic=self.topics[i], score=scores[i])

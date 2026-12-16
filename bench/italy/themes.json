@@ -1,0 +1,287 @@
+{
+ "questions": [
+  {
+   "question": "Give me a general overview of Italy as a country.",
+   "chunk_ids": [
+    "p000",
+    "p001"
+   ]
+  },
+  {
+   "question": "Where does the name Italy come from and what did it originally refer to?",
+   "chunk_ids": [
+    "p002",
+    "p003"
+   ]
+  },
+  {
+   "question": "What does the article cover about the history of Italy?",
+   "chunk_ids": [
+    "p004",
+    "p005",
+    "p006",
+    "p007",
+    "p008",
+    "p009",
+    "p010",
+    "p011",
+    "p012",
+    "p013",
+    "p014",
+    "p015",
+    "p016",
+    "p017",
+    "p018",
+    "p019",
+    "p020"
+   ]
+  },
+  {
+   "question": "What does the article say about Italy's geography and natural environment?",
+   "chunk_ids": [
+    "p021",
+    "p022",
+    "p023",
+    "p024",
+    "p025",
+    "p026",
+    "p027"
+   ]
+  },
+  {
+   "question": "How is Italy governed, and what does the politics section cover?",
+   "chunk_ids": [
+    "p028",
+    "p029",
+    "p030",
+    "p031",
+    "p032",
+    "p033",
+    "p034",
+    "p035",
+    "p036"
+   ]
+  },
+  {
+   "question": "What does the article say about Italy's economy?",
+   "chunk_ids": [
+    "p037",
+    "p038",
+    "p039",
+    "p040",
+    "p041",
+    "p042",
+    "p043",
+    "p044",
+    "p045",
+    "p046"
+   ]
+  },
+  {
+   "question": "What does the article say about the people of Italy?",
+   "chunk_ids": [
+    "p047",
+    "p048",
+    "p049",
+    "p050",
+    "p051",
+    "p052",
+    "p053",
+    "p054"
+   ]
+  },
+  {
+   "question": "What does the article say about Italian culture?",
+   "chunk_ids": [
+    "p055",
+    "p056",
+    "p057",
+    "p058",
+    "p059",
+    "p060",
+    "p061",
+    "p062",
+    "p063",
+    "p064",
+    "p065",
+    "p066",
+    "p067",
+    "p068",
+    "p069",
+    "p070",
+    "p071",
+    "p072",
+    "p073"
+   ]
+  },
+  {
+   "question": "Who lived in Italy in ancient times, and how did Rome rise and decline?",
+   "chunk_ids": [
+    "p004",
+    "p005",
+    "p006"
+   ]
+  },
+  {
+   "question": "What happened in Italy during the Middle Ages?",
+   "chunk_ids": [
+    "p007",
+    "p008"
+   ]
+  },
+  {
+   "question": "Why is Italy associated with the Renaissance, and how did that period end politically?",
+   "chunk_ids": [
+    "p009",
+    "p010"
+   ]
+  },
+  {
+   "question": "How did Italy become a unified state?",
+   "chunk_ids": [
+    "p011",
+    "p012",
+    "p013"
+   ]
+  },
+  {
+   "question": "What role did Italy play in the two World Wars and under fascism?",
+   "chunk_ids": [
+    "p014",
+    "p015",
+    "p016",
+    "p017"
+   ]
+  },
+  {
+   "question": "How has Italy developed since it became a republic?",
+   "chunk_ids": [
+    "p018",
+    "p019",
+    "p020"
+   ]
+  },
+  {
+   "question": "What are Italy's landscape and climate like?",
+   "chunk_ids": [
+    "p021",
+    "p022",
+    "p023"
+   ]
+  },
+  {
+   "question": "What environmental problems does Italy face and how is it addressing them?",
+   "chunk_ids": [
+    "p026",
+    "p027"
+   ]
+  },
+  {
+   "question": "How is the Italian state organised politically?",
+   "chunk_ids": [
+    "p028",
+    "p029",
+    "p030",
+    "p036"
+   ]
+  },
+  {
+   "question": "What does the article say about Italy's armed forces and its role in international missions?",
+   "chunk_ids": [
+    "p033",
+    "p034",
+    "p035"
+   ]
+  },
+  {
+   "question": "How do people and goods move around Italy?",
+   "chunk_ids": [
+    "p041",
+    "p042",
+    "p043"
+   ]
+  },
+  {
+   "question": "Why do so many tourists visit Italy, and what draws them?",
+   "chunk_ids": [
+    "p045",
+    "p046"
+   ]
+  },
+  {
+   "question": "Which languages are spoken in Italy?",
+   "chunk_ids": [
+    "p050",
+    "p051"
+   ]
+  },
+  {
+   "question": "What is the religious landscape of Italy like?",
+   "chunk_ids": [
+    "p051",
+    "p052"
+   ]
+  },
+  {
+   "question": "How is the Italian education system structured and how well does it perform?",
+   "chunk_ids": [
+    "p052",
+    "p053"
+   ]
+  },
+  {
+   "question": "What are health and healthcare like in Italy?",
+   "chunk_ids": [
+    "p053",
+    "p054"
+   ]
+  },
+  {
+   "question": "What are Italy's main achievements in architecture and the visual arts?",
+   "chunk_ids": [
+    "p055",
+    "p056",
+    "p057",
+    "p058"
+   ]
+  },
+  {
+   "question": "How has Italian literature evolved over the centuries?",
+   "chunk_ids": [
+    "p059",
+    "p060",
+    "p061"
+   ]
+  },
+  {
+   "question": "What has Italy contributed to music?",
+   "chunk_ids": [
+    "p064",
+    "p065"
+   ]
+  },
+  {
+   "question": "What is the story of Italian cinema?",
+   "chunk_ids": [
+    "p066",
+    "p067",
+    "p068"
+   ]
+  },
+  {
+   "question": "What is Italian cuisine known for?",
+   "chunk_ids": [
+    "p068",
+    "p069"
+   ]
+  },
+  {
+   "question": "Which sports are popular in Italy and how successful are Italians at them?",
+   "chunk_ids": [
+    "p070",
+    "p071",
+    "p072"
+   ]
+  }
+ ]
+}

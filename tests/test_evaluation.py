@@ -32,7 +32,8 @@ class EvaluationTest(unittest.TestCase):
         result = evaluate(self.index, QUESTIONS, QUERIES, passages=PASSAGES)
         self.assertEqual(result["questions"], 3)
         self.assertMeasures(
-            result["methods"]["topics"], {"hit@1": .6667, "hit@3": 1.0, "mrr": .8333, "chunks_in_first": 2.0},
+            result["methods"]["topics_by_section"],
+            {"hit@1": .6667, "hit@3": 1.0, "mrr": .8333, "chunks_in_first": 2.0, "holds_most": .6667},
         )
         self.assertMeasures(
             result["methods"]["passages"], {"hit@1": .6667, "hit@3": .6667, "mrr": .75, "chunks_in_first": 1.0},
@@ -45,9 +46,16 @@ class EvaluationTest(unittest.TestCase):
             result["methods"]["claims"], {"hit@1": .3333, "hit@3": 1.0, "mrr": .6111, "chunks_in_first": 1.0},
         )
         self.assertMeasures(
-            result["methods"]["topics_by_claim"], {"hit@1": .6667, "hit@3": 1.0, "mrr": .8333, "chunks_in_first": 2.0},
+            result["methods"]["topics_by_claim"],
+            {"hit@1": .6667, "hit@3": 1.0, "mrr": .8333, "chunks_in_first": 2.0, "holds_most": .6667},
         )
+        self.assertEqual(result["methods"]["topics_by_both"], result["methods"]["topics_by_claim"])
         self.assertNotIn("passages", evaluate(self.index, QUESTIONS, QUERIES)["methods"])
+
+    def test_a_theme_is_found_by_the_topic_holding_most_of_its_passages(self):
+        theme = Question(question="What does the report say about invoices?", chunk_ids=("result", "invoice", "vat"))
+        measured = evaluate(self.index, (theme,), ((1, 0, .3),))["methods"]["topics_by_section"]
+        self.assertEqual((measured["hit@1"], measured["holds_most"]), (1.0, 0.0))
 
     def test_a_question_whose_answer_the_index_does_not_hold_is_named(self):
         questions = (*QUESTIONS[:1], Question(question="Where?", chunk_ids=("vat", "elsewhere")))

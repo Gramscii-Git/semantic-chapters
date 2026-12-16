@@ -55,6 +55,10 @@ class _KeywordResponse(Record):
     keywords: Annotated[tuple[Text, ...], Field(min_length=1)]
 
 
+class _TitleResponse(Record):
+    title: Text
+
+
 class _Verdict(Record):
     title_supported: StrictBool
     unsupported_claims: tuple[Positive, ...]
@@ -190,11 +194,13 @@ class _Requests:
         self.prompts = {
             "summary": load_prompt("chapter_summary.md", common | {"passages_json"}),
             "keywords": load_prompt("chapter_keywords.md", common | {"summary_json", "keyword_limit"}),
+            "title": load_prompt("chapter_title.md", common | {"summary_json"}),
             "verification": load_prompt("verify_summary.md", common | {"summary_json", "passages_json"}),
         }
         self.schemas = {
             "summary": GroundedSummary.model_json_schema(),
             "keywords": _KeywordResponse.model_json_schema(),
+            "title": _TitleResponse.model_json_schema(),
             "verification": _Verdict.model_json_schema(),
         }
         self.schemas["keywords"]["properties"]["keywords"]["maxItems"] = settings.keyword_limit
@@ -384,7 +390,9 @@ class _IndexBuild:
     def cut(self, line: str) -> tuple[str, str]:
         return _cut(self.runtime, self.settings.embedding_context_window, line)
 
-    def verify(self, summary: GroundedSummary, ids: tuple[str, ...], passages: str) -> None:
+    def verify(self, summary: GroundedSummary, ids: tuple[str, ...], passages: str) -> GroundedSummary | None:
+        """Nothing when the summary passes; the summary under a new title when the verifier rejected only its title.
+        Otherwise ModelOutputError, which has the summary written again."""
         member_ids, shortest = set(ids), self.settings.min_quote_length
         unquoted, short = [], []
         for number, claim in enumerate(summary.claims, start=1):
@@ -426,8 +434,31 @@ class _IndexBuild:
             *([_numbered(unsupported, summary.claims, "as unsupported by its evidence",
                          "as unsupported by their evidence")] if unsupported else []),
         ]
+        if rejected and not unsupported:  # the verified claims are kept, and only the title is written again
+            return self.retitle(summary, passages, f"verification rejected {rejected[0]}")
         if rejected:
             raise ModelOutputError(f"verification rejected {' and '.join(rejected)}")
+        return None
+
+    def retitle(self, summary: GroundedSummary, passages: str, feedback: str) -> GroundedSummary:
+        """The summary under a title written from its verified claims, which the verifier accepts with as many of the
+        claims as one request holds."""
+        claims_json = _json([claim.text for claim in summary.claims])
+        size = _longest(summary.claims, lambda run: fits(
+            self.runtime, self.verification_request(summary.title, tuple(run), passages, ""),
+            self.settings.context_window,
+        ))
+
+        def check(answer: _TitleResponse) -> None:
+            if not self.verify_batch(answer.title, summary.claims[:size], passages).title_supported:
+                raise ModelOutputError(f"verification rejected the title {_shown(answer.title)}")
+
+        title = checked_output(
+            self.runtime, self.settings,
+            lambda shown: self.requests.request("title", shown, summary_json=claims_json),
+            _TitleResponse, check, feedback=feedback,
+        ).title
+        return GroundedSummary(title=title, claims=summary.claims)
 
     def verification_request(
         self, title: str, claims: tuple[Claim, ...], passages: str, feedback: str,
