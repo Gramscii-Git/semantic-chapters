@@ -23,9 +23,11 @@ from pydantic import (
 from .generation import GenerationRequest, ModelOutputError, Runtime
 from .index import Record, Text
 
-# busy or unreachable: a later attempt may not get them. Not 500: a provider such as Regolo answers it to refuse an
-# answer that does not fit the schema, and asking again would pay for the same answer
+# busy or unreachable: a later attempt may not get them. Not any 500: a provider such as Regolo answers it to refuse an
+# answer that does not fit the schema, and asking again would pay for the same answer. llama.cpp's "Compute error" is
+# a failure of the moment, and is tried again
 TRANSIENT = frozenset({408, 425, 429, 502, 503, 504})
+COMPUTE_ERROR = "compute error"
 FIXED = frozenset({  # what each chat request sets itself
     "model", "messages", "response_format", "add_generation_prompt", "chat_template_kwargs", "max_tokens", "stream",
 })
@@ -92,15 +94,14 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def _reason(error: HTTPError) -> str:
-    """The start of what the server said about its error, on one line after a colon; nothing when it said nothing."""
+def _said(error: HTTPError) -> str:
+    """The start of what the server said about its error, on one line; nothing when it said nothing."""
     try:
-        text = " ".join(error.read(600).decode("utf-8", "replace").split())
+        return " ".join(error.read(600).decode("utf-8", "replace").split())
     except OSError:
-        text = ""
+        return ""
     finally:
         error.close()
-    return f": {text[:300]}" if text else ""
 
 
 def _call(url: str, payload: dict | None, endpoint: Endpoint) -> dict:
@@ -121,9 +122,11 @@ def _call(url: str, payload: dict | None, endpoint: Endpoint) -> dict:
                 data = json.load(response)
             break
         except HTTPError as error:
-            if error.code not in TRANSIENT or attempt == endpoint.retries:
-                raise EndpointError(f"{endpoint.model}: server returned HTTP {error.code}{_reason(error)}") from error
-            error.close()
+            said = _said(error)
+            transient = error.code in TRANSIENT or (error.code == 500 and COMPUTE_ERROR in said.lower())
+            if not transient or attempt == endpoint.retries:
+                reason = f": {said[:300]}" if said else ""
+                raise EndpointError(f"{endpoint.model}: server returned HTTP {error.code}{reason}") from error
         except (URLError, OSError, HTTPException) as error:  # refused, reset, timed out or cut short
             if attempt == endpoint.retries:
                 raise EndpointError(f"{endpoint.model}: no answer from {url} in {attempt + 1} attempts") from error
