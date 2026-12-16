@@ -68,6 +68,9 @@ class CommandTest(unittest.TestCase):
     def test_a_build_from_python_without_an_embedding_window_embeds_a_long_summary_in_pieces(self):
         self.served(self.exercise_pieces_from_python)
 
+    def test_embed_claims_adds_vectors_to_an_index_built_without_them(self):
+        self.served(self.exercise_embed_claims)
+
     def served(self, exercise):
         with tempfile.TemporaryDirectory() as temporary, ThreadingHTTPServer(("127.0.0.1", 0), ModelServer) as server:
             worker = Thread(target=server.serve_forever)
@@ -78,7 +81,9 @@ class CommandTest(unittest.TestCase):
                 server.shutdown()
                 worker.join()
 
-    def inputs(self, directory: Path, port: int, *, tokenize="/tokenize", embedding_context_window=1024):
+    def inputs(
+        self, directory: Path, port: int, *, tokenize="/tokenize", embedding_context_window=1024, claim_embeddings=True,
+    ):
         base = f"http://127.0.0.1:{port}"
         chat = {"url": base + "/v1/chat/completions", "tokenize_url": base + "/tokenize"}
         runtime = directory / "runtime.json"
@@ -93,13 +98,15 @@ class CommandTest(unittest.TestCase):
                          "output_language": "English", "document_category": "test report"},
             "settings": {"max_topics": 4, "keyword_limit": 3, "chunks_per_keyword": 2,
                          "max_attempts": 2, "context_window": 1024, "max_output_tokens": 128,
-                         "embedding_context_window": embedding_context_window},
+                         "embedding_context_window": embedding_context_window, "claim_embeddings": claim_embeddings},
             "passages": [{"chunk_id": " row ", "text": "The sample completed the test.", "embedding": [1, 0]}],
         }), encoding="utf-8")
         return runtime, data
 
     def exercise_pieces(self, directory: Path, port: int):
-        runtime, data = self.inputs(directory, port, tokenize="/tokenize/short", embedding_context_window=6)
+        runtime, data = self.inputs(
+            directory, port, tokenize="/tokenize/short", embedding_context_window=6, claim_embeddings=False,
+        )
         ModelServer.embedded.clear()
         result = self.command(
             "build", data, "--runtime", runtime, "--checkpoint", directory / "build.sqlite",
@@ -112,7 +119,9 @@ class CommandTest(unittest.TestCase):
         )
 
     def exercise_pieces_from_python(self, directory: Path, port: int):
-        runtime, data = self.inputs(directory, port, tokenize="/tokenize/short", embedding_context_window=6)
+        runtime, data = self.inputs(
+            directory, port, tokenize="/tokenize/short", embedding_context_window=6, claim_embeddings=False,
+        )
         request = BuildInput.model_validate_json(data.read_bytes())
         ModelServer.embedded.clear()
         index = build_index(
@@ -124,6 +133,21 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(
             ModelServer.embedded, ["Fatigue testing", "The sample completed the test.\nfatigue", "fatigue"],
         )
+
+    def exercise_embed_claims(self, directory: Path, port: int):
+        runtime, data = self.inputs(directory, port, claim_embeddings=False)
+        self.command("build", data, "--runtime", runtime, "--checkpoint", directory / "build.sqlite",
+                     "--output", directory / "topics.json")
+        before = TopicIndex.model_validate_json((directory / "topics.json").read_bytes())
+        self.assertIsNone(before.topics[0].sections[0].claim_embeddings)
+        result = self.command("embed-claims", directory / "topics.json", "--runtime", runtime,
+                              "--embedding-context-window", 1024, "--output", directory / "claims.json")
+        self.assertEqual(result, {"output": str(directory / "claims.json"), "sections": 1, "claims": 1, "dimension": 2})
+        after = TopicIndex.model_validate_json((directory / "claims.json").read_bytes())
+        self.assertEqual(len(after.topics[0].sections[0].claim_embeddings), 1)
+        same = self.failure("embed-claims", directory / "claims.json", "--runtime", runtime,
+                            "--embedding-context-window", 1024, "--output", directory / "claims.json")
+        self.assertIn("distinct", same)
 
     def exercise_cli(self, directory: Path, port: int):
         runtime, data = self.inputs(directory, port)

@@ -16,8 +16,9 @@ from semantic_chapters import (
     TopicIndex,
     build_index,
 )
-from semantic_chapters.build import _KeywordResponse, _named, _shown
+from semantic_chapters.build import _KeywordResponse, _named, _shown, claim_vectors, embed_claims
 from semantic_chapters.generation import GenerationRequest, ModelOutputError, checked_output
+from semantic_chapters.index import Claim, Evidence, decode_vectors, encode_vector
 
 DOCUMENT = Document(
     document_id=" report ", source_language="Italian", output_language="English",
@@ -197,10 +198,45 @@ class TopicIndexTest(unittest.TestCase):
             self.build()
         self.checkpoint = self.checkpoint.with_name("later.sqlite")
         self.build()
-        with mock.patch("semantic_chapters.build.STAGE_FORMAT", 3), self.assertRaisesRegex(
+        with mock.patch("semantic_chapters.build.STAGE_FORMAT", 4), self.assertRaisesRegex(
             ValueError, "written by another version",
         ):
             self.build()
+
+    def test_claim_vectors_follow_their_claims_and_survive_a_round_trip(self):
+        index = self.build()
+        section = index.topics[1].sections[0]
+        self.assertEqual(len(section.claim_embeddings), 2)
+        norm = 1.09 ** .5
+        decoded_vectors = decode_vectors(section.claim_embeddings, 3)
+        for decoded, expected in zip(decoded_vectors, ((1, 0, .3), (0, 1, .3)), strict=True):
+            for component, value in zip(decoded, expected, strict=True):
+                self.assertAlmostEqual(component, value / norm, places=6)
+        self.assertEqual(TopicIndex.model_validate_json(index.model_dump_json()), index)
+        without = json.loads(index.model_dump_json())
+        for topic in without["topics"]:
+            for item in topic["sections"]:
+                del item["claim_embeddings"]
+        self.assertIsNone(TopicIndex.model_validate(without).topics[0].sections[0].claim_embeddings)
+        broken = json.loads(index.model_dump_json())
+        broken["topics"][1]["sections"][0]["claim_embeddings"].pop()
+        with self.assertRaisesRegex(ValueError, "one claim embedding for each claim"):
+            TopicIndex.model_validate(broken)
+        broken["topics"][1]["sections"][0]["claim_embeddings"].append(encode_vector((1, 0)))
+        with self.assertRaisesRegex(ValueError, "dimension"):
+            TopicIndex.model_validate(broken)
+
+    def test_an_index_built_without_claim_vectors_gains_the_same_ones(self):
+        with_vectors = self.build()
+        self.checkpoint = self.checkpoint.with_name("without.sqlite")
+        without = self.build(SETTINGS.model_copy(update={"claim_embeddings": False}))
+        self.assertIsNone(without.topics[0].sections[0].claim_embeddings)
+        self.assertEqual(embed_claims(without, self.provider.runtime(), embedding_context_window=1024), with_vectors)
+
+    def test_a_claim_longer_than_the_embedder_reads_is_embedded_up_to_its_cut(self):
+        claim = Claim(text="a b c d e", evidence=(Evidence(chunk_id="result", quote="The sample withstood"),))
+        self.assertEqual(len(claim_vectors((claim,), self.provider.runtime(), 5)), 1)
+        self.assertEqual(self.provider.embedding_inputs, ["a b c"])
 
     def test_a_summary_longer_than_the_embedder_reads_is_embedded_in_pieces(self):
         sentences = [f"Sentence number {i} states that the sample withstood {i} cycles." for i in range(40)]
@@ -208,7 +244,9 @@ class TopicIndexTest(unittest.TestCase):
         self.provider.overrides["summary"] = [json.dumps({"title": "Endurance protocol", "claims": [
             {"text": sentence, "evidence": [{"chunk_id": "long", "quote": sentence}]} for sentence in sentences
         ]})]
-        settings = SETTINGS.model_copy(update={"context_window": 100_000, "max_output_tokens": 4096})  # 1024 characters
+        settings = SETTINGS.model_copy(update={
+            "context_window": 100_000, "max_output_tokens": 4096, "claim_embeddings": False,
+        })  # 1024 characters
         index = build_index(passages, document=DOCUMENT, settings=settings, runtime=self.provider.runtime(),
                             checkpoint=self.checkpoint)
         pieces = self.provider.embedding_inputs[:-1]  # the keyword is the last input
@@ -224,7 +262,9 @@ class TopicIndexTest(unittest.TestCase):
         self.provider.overrides["summary"] = [json.dumps({"title": "Endurance protocol", "claims": [
             {"text": text, "evidence": [{"chunk_id": "long", "quote": text}]},
         ]})]
-        settings = SETTINGS.model_copy(update={"context_window": 100_000, "max_output_tokens": 4096})
+        settings = SETTINGS.model_copy(update={
+            "context_window": 100_000, "max_output_tokens": 4096, "claim_embeddings": False,
+        })
         build_index(passages, document=DOCUMENT, settings=settings, runtime=self.provider.runtime(),
                     checkpoint=self.checkpoint)
         pieces = self.provider.embedding_inputs[:-1]
@@ -237,7 +277,9 @@ class TopicIndexTest(unittest.TestCase):
         self.provider.overrides["summary"] = [json.dumps({"title": "Endurance protocol", "claims": [
             {"text": text, "evidence": [{"chunk_id": "long", "quote": text}]},
         ]})]
-        settings = SETTINGS.model_copy(update={"context_window": 100_000, "max_output_tokens": 4096})
+        settings = SETTINGS.model_copy(update={
+            "context_window": 100_000, "max_output_tokens": 4096, "claim_embeddings": False,
+        })
         build_index(passages, document=DOCUMENT, settings=settings, runtime=self.provider.runtime(),
                     checkpoint=self.checkpoint)
         pieces = self.provider.embedding_inputs[:-1]

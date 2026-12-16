@@ -11,7 +11,7 @@ from typing import Annotated
 from filelock import Timeout
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
-from .build import EMBED_BATCH, build_index
+from .build import EMBED_BATCH, build_index, embed_claims
 from .clustering import group_passages, unit_vectors
 from .endpoints import RuntimeSettings, http_runtime
 from .evaluation import Questions, evaluate
@@ -68,11 +68,12 @@ class _GroupedBuild(BaseModel):
     passages: Annotated[tuple[_Grouped, ...], Field(min_length=1)]
 
 
-def _write_index(output: Path, index: TopicIndex) -> None:
+def _write(output: Path, text: str) -> None:
+    """Write the whole text or nothing: a reader never sees half a file."""
     with NamedTemporaryFile(mode="w", encoding="utf-8", dir=output.parent, delete=False) as handle:
         temporary = Path(handle.name)
         try:
-            handle.write(index.model_dump_json())
+            handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
             handle.close()
@@ -104,6 +105,11 @@ def main() -> None:
     queries.add_argument("--runtime", type=Path)
     queries.add_argument("--query-embeddings", type=Path, help="a JSON array of vectors, one for each question")
     evaluation.add_argument("--passages", type=Path, help="a build input, to compare with searching its passages")
+    claims = commands.add_parser("embed-claims", help="add a vector for each claim to a saved index")
+    claims.add_argument("index", type=Path)
+    claims.add_argument("--runtime", type=Path, required=True)
+    claims.add_argument("--embedding-context-window", type=int, required=True)
+    claims.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     try:
         if args.command == "group":
@@ -112,6 +118,8 @@ def main() -> None:
             _build(args)
         elif args.command == "evaluate":
             _evaluate(args)
+        elif args.command == "embed-claims":
+            _embed_claims(args)
         else:
             _search(args)
     except (OSError, KeyError, TypeError, ValueError, Timeout) as error:
@@ -135,17 +143,21 @@ def _group(path: Path) -> None:
                       "shared": result.shared}))
 
 
-def _build(args) -> None:
-    paths = {getattr(args, name).resolve() for name in ("input", "runtime", "checkpoint", "output")}
-    if len(paths) != 4:
-        raise ValueError("input, runtime, checkpoint, and output must use distinct paths")
-    output = args.output.resolve()  # checked before the build pays for anything
+def _check_paths(args, *names: str) -> None:
+    """Distinct paths, and an output that can be written: checked before anything is paid for."""
+    if len({getattr(args, name).resolve() for name in names}) != len(names):
+        raise ValueError(f"{', '.join(names[:-1])}, and {names[-1]} must use distinct paths")
+    output = args.output.resolve()
     if output.is_dir():
         raise ValueError(f"the output {output} is a directory")
     if not output.parent.is_dir():
         raise ValueError(f"the output's directory {output.parent} does not exist")
     if not os.access(output.parent, os.W_OK | os.X_OK):
         raise ValueError(f"the output's directory {output.parent} is not writable")
+
+
+def _build(args) -> None:
+    _check_paths(args, "input", "runtime", "checkpoint", "output")
     request = BuildInput.model_validate_json(args.input.read_bytes())
     runtime = http_runtime(
         RuntimeSettings.model_validate_json(args.runtime.read_bytes()),
@@ -159,7 +171,7 @@ def _build(args) -> None:
         )
     except sqlite3.Error as error:
         raise ValueError(f"checkpoint {args.checkpoint}: {error}") from error
-    _write_index(args.output, index)
+    _write(args.output, index.model_dump_json())
     unverified = sum(section.summary is None for topic in index.topics for section in topic.sections)
     # a low silhouette with topics_at_limit means the count came from max_topics rather than from the document
     print(json.dumps({"index": str(args.output), "topics": len(index.topics), "silhouette": index.silhouette,
@@ -191,6 +203,23 @@ def _evaluate(args) -> None:
         queries = TypeAdapter(tuple[Embedding, ...]).validate_json(args.query_embeddings.read_bytes())
     passages = _Passages.model_validate_json(args.passages.read_bytes()).passages if args.passages else None
     print(json.dumps(evaluate(index, questions, queries, passages=passages)))
+
+
+def _embed_claims(args) -> None:
+    _check_paths(args, "index", "runtime", "output")
+    if args.embedding_context_window < 1:
+        raise ValueError("the embedding context window must be positive")
+    index = TopicIndex.model_validate_json(args.index.read_bytes())
+    runtime = http_runtime(
+        RuntimeSettings.model_validate_json(args.runtime.read_bytes()),
+        embedding_context_window=args.embedding_context_window,
+    )
+    index = embed_claims(index, runtime, embedding_context_window=args.embedding_context_window)
+    _write(args.output, index.model_dump_json())
+    sections = [section for topic in index.topics for section in topic.sections if section.summary]
+    print(json.dumps({"output": str(args.output), "sections": len(sections),
+                      "claims": sum(len(section.summary.claims) for section in sections),
+                      "dimension": len(index.topics[0].sections[0].embedding)}))
 
 
 def _runtime_for(index: TopicIndex, path: Path) -> Runtime:

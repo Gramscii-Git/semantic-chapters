@@ -1,5 +1,8 @@
 """Validate and search a document's saved topic summaries."""
 
+import base64
+import binascii
+from collections.abc import Sequence
 from typing import Annotated, Literal, Self
 
 import numpy as np
@@ -8,6 +11,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
     StringConstraints,
     model_validator,
 )
@@ -29,6 +33,27 @@ def _opaque_id(value: str) -> str:
 
 OpaqueID = Annotated[str, StringConstraints(strict=True), AfterValidator(_opaque_id)]
 ChunkIds = Annotated[tuple[OpaqueID, ...], Field(min_length=1)]
+
+
+def encode_vector(vector) -> str:
+    """A vector as base64 of its little-endian float32 components: a quarter of its size as JSON numbers, and enough
+    for a cosine."""
+    return base64.b64encode(np.asarray(vector, dtype="<f4").tobytes()).decode("ascii")
+
+
+def decode_vectors(encoded: Sequence[str], dimension: int) -> np.ndarray:
+    """Encoded vectors as unit rows."""
+    try:
+        rows = [np.frombuffer(base64.b64decode(item, validate=True), dtype="<f4") for item in encoded]
+    except (binascii.Error, ValueError) as error:
+        raise ValueError("an encoded vector is not base64 of float32 components") from error
+    if any(len(row) != dimension for row in rows):
+        raise ValueError(f"encoded vectors must have the dimension {dimension}")
+    matrix = np.asarray(rows, dtype=np.float64).reshape(len(rows), dimension)
+    norms = np.linalg.norm(matrix, axis=1)
+    if not np.isfinite(matrix).all() or (norms == 0).any():
+        raise ValueError("encoded vectors must be finite and nonzero")
+    return matrix / norms[:, None]
 
 
 class Record(BaseModel):
@@ -60,6 +85,7 @@ class IndexSettings(Record):
     max_size: Positive | None = None
     min_quote_length: Positive = 16  # characters a quote needs, unless it is its whole chunk
     unverified: Literal["stop", "mark"] = "stop"  # what a section whose summary cannot be verified does to the build
+    claim_embeddings: StrictBool = True  # store a vector for each claim, which claim search needs
 
     @model_validator(mode="after")
     def check_limits(self) -> Self:
@@ -94,11 +120,17 @@ class Section(Record):
     chunk_ids: ChunkIds
     keywords: tuple[Keyword, ...]
     unverified: Text | None = None  # why it has no summary
+    # one encoded vector for each claim, in order (encode_vector); None when the index does not store them
+    claim_embeddings: tuple[Text, ...] | None = None
 
     @model_validator(mode="after")
     def check_verification(self) -> Self:
         if (self.summary is None) != (self.unverified is not None) or (self.summary is None) == bool(self.keywords):
             raise ValueError("a section has a verified summary and keywords, or the reason it has neither")
+        if self.claim_embeddings is not None and (
+            self.summary is None or len(self.claim_embeddings) != len(self.summary.claims)
+        ):
+            raise ValueError("a section holds one claim embedding for each claim of its summary")
         return self
 
 
@@ -209,3 +241,5 @@ def _check_section(section: Section, dimension: int) -> None:
             raise ValueError("keyword chunk IDs must be unique members of its section")
     if len(section.embedding) != dimension or not any(section.embedding):
         raise ValueError("summary embeddings must be nonzero and share one dimension")
+    if section.claim_embeddings is not None:
+        decode_vectors(section.claim_embeddings, dimension)
