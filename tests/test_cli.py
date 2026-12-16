@@ -166,8 +166,19 @@ class CommandTest(unittest.TestCase):
             "search", output, "fatigue", "--runtime", runtime, "--limit", 1, "--min-score", .5,
         )
         self.assertEqual(result["topic"]["chunk_ids"], [" row "])
+        self.assertNotIn("sections", result["topic"])
+        self.assertNotIn("summary", result["topic"])
+        self.assertEqual(result["claims"][0]["text"], "The sample completed the test.")
+        self.assertEqual(result["claims"][0]["section"], 1)
+        result = self.command(
+            "search", output, "fatigue", "--runtime", runtime, "--limit", 1, "--min-score", .5, "--full",
+        )
         self.assertEqual(result["topic"]["summary"], "The sample completed the test.")
         self.assertNotIn("embedding", result["topic"]["sections"][0])
+        self.assertNotIn("claim_embeddings", result["topic"]["sections"][0])
+        result = self.command("claims", output, "fatigue", "--runtime", runtime, "--limit", 1, "--min-score", .5)
+        self.assertEqual((result["topic"], result["section"], result["title"]), (1, 1, "Fatigue testing"))
+        self.assertEqual(result["evidence"][0]["chunk_id"], " row ")
 
     def test_errors_name_their_cause_before_any_model_is_called(self):
         with tempfile.TemporaryDirectory() as temporary:

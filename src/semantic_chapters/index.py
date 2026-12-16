@@ -159,6 +159,16 @@ class SummaryMatch(Record):
     score: Similarity
 
 
+class ClaimMatch(Record):
+    score: Similarity
+    topic: Positive  # the topic's number
+    section: Positive  # the section's place in its topic, from 1
+    claim: Claim
+
+
+NO_CLAIM_EMBEDDINGS = "this index holds no claim embeddings: search its summaries, or add them with embed-claims"
+
+
 class TopicIndex(Record):
     """JSON-serializable topics, evidence, and source memberships."""
 
@@ -202,10 +212,61 @@ class TopicIndex(Record):
                 raise ValueError("shared chunks must be distinct chunks of other topics")
         return self
 
+    @property
+    def holds_claim_embeddings(self) -> bool:
+        return any(section.claim_embeddings is not None for topic in self.topics for section in topic.sections)
+
     def search_summaries(
         self, query_embedding: Embedding, *, embedding_model: str, limit: int, min_score: float,
+        rank: Literal["sections", "claims"] = "sections",
     ) -> list[SummaryMatch]:
-        """Rank enriched summary vectors and return topics above the caller's floor."""
+        """Rank topics by their best section vector, or by their best claim with rank "claims", and return those
+        above the caller's floor. A section without claim vectors takes part in a claim ranking by its own vector."""
+        if rank not in ("sections", "claims"):
+            raise ValueError('rank must be "sections" or "claims"')
+        query = self._query(query_embedding, embedding_model, limit, min_score)
+        if rank == "claims" and not self.holds_claim_embeddings:
+            raise ValueError(NO_CLAIM_EMBEDDINGS)
+        scores = []
+        for topic in self.topics:
+            best = []
+            for section in topic.sections:
+                if rank == "claims" and section.claim_embeddings is not None:
+                    vectors = decode_vectors(section.claim_embeddings, len(query))
+                else:
+                    vectors = unit_vectors([section.embedding], 1)
+                best.append((vectors @ query).max())
+            scores.append(float(np.clip(max(best), -1.0, 1.0)))
+        order = np.argsort(-np.asarray(scores), kind="stable")
+        return [
+            SummaryMatch(topic=self.topics[i], score=scores[i])
+            for i in order[:limit] if scores[i] >= min_score
+        ]
+
+    def search_claims(
+        self, query_embedding: Embedding, *, embedding_model: str, limit: int, min_score: float,
+    ) -> list[ClaimMatch]:
+        """The claims closest to the query, from the whole index, above the caller's floor; equal scores keep the
+        document's order."""
+        query = self._query(query_embedding, embedding_model, limit, min_score)
+        if not self.holds_claim_embeddings:
+            raise ValueError(NO_CLAIM_EMBEDDINGS)
+        found = []
+        for topic in self.topics:
+            for place, section in enumerate(topic.sections, start=1):
+                if section.claim_embeddings is None:
+                    continue
+                scores = np.clip(decode_vectors(section.claim_embeddings, len(query)) @ query, -1.0, 1.0)
+                found.extend((float(score), topic.number, place, claim)
+                             for score, claim in zip(scores, section.summary.claims, strict=True))
+        order = np.argsort(-np.asarray([item[0] for item in found]), kind="stable")
+        return [
+            ClaimMatch(score=found[i][0], topic=found[i][1], section=found[i][2], claim=found[i][3])
+            for i in order[:limit] if found[i][0] >= min_score
+        ]
+
+    def _query(self, query_embedding: Embedding, embedding_model: str, limit: int, min_score: float) -> np.ndarray:
+        """The query as a unit vector, once the search's arguments are checked."""
         if not isinstance(embedding_model, str) or embedding_model.strip() != self.embedding_model:
             raise ValueError("query and topic embeddings must use the same model")
         if type(limit) is not int or limit < 1:
@@ -214,18 +275,7 @@ class TopicIndex(Record):
             raise ValueError("min_score must be between -1 and 1")
         if len(query_embedding) != len(self.topics[0].sections[0].embedding):
             raise ValueError("query and topic embeddings must have the same dimension")
-
-        query = unit_vectors([query_embedding], 1)[0]
-        scores = []
-        for topic in self.topics:
-            vectors = unit_vectors([section.embedding for section in topic.sections], len(topic.sections))
-            scores.append(float(np.clip((vectors @ query).max(), -1.0, 1.0)))
-        order = np.argsort(-np.asarray(scores), kind="stable")
-        return [
-            SummaryMatch(topic=self.topics[i], score=scores[i])
-            for i in order[:limit] if scores[i] >= min_score
-        ]
-
+        return unit_vectors([query_embedding], 1)[0]
 
 def _check_section(section: Section, dimension: int) -> None:
     member_ids = set(section.chunk_ids)

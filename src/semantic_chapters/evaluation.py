@@ -27,7 +27,8 @@ def evaluate(
 ) -> dict:
     """Where the answer to each question first appears when the index is searched for it: in its topics, and in the
     passages themselves when they are given, so the index can be compared with searching the passages directly. A
-    rank is the position of the first result that holds one of the question's chunks."""
+    rank is the position of the first result that holds one of the question's chunks. With claim vectors, the chunks
+    cited by the closest claims are ranked too."""
     held = {item for topic in index.topics for item in topic.chunk_ids}
     for number, question in enumerate(questions, start=1):
         if missing := [item for item in question.chunk_ids if item not in held]:
@@ -58,9 +59,17 @@ def evaluate(
             ranks.append(_rank([(passages[i].chunk_id,) for i in order], question.chunk_ids))
         methods["passages"] = _measures(ranks, [1] * len(questions))
 
-    for name, ranked in _more_methods(index, questions, queries).items():
-        methods[name] = _measures([_rank(found, question.chunk_ids) for found, question in zip(
-            ranked, questions, strict=True)], [1] * len(questions))
+    if index.holds_claim_embeddings:
+        claims = sum(len(section.claim_embeddings or ()) for topic in index.topics for section in topic.sections)
+        ranks = []
+        for question, query in zip(questions, queries, strict=True):
+            matches = index.search_claims(
+                tuple(query), embedding_model=index.embedding_model, limit=claims, min_score=-1,
+            )
+            # the chunks the claims cite, in the order of their best claim; a chunk no claim cites is never found
+            cited = dict.fromkeys(evidence.chunk_id for match in matches for evidence in match.claim.evidence)
+            ranks.append(_rank([(item,) for item in cited], question.chunk_ids))
+        methods["claims"] = _measures(ranks, [1] * len(questions))
 
     return {
         "questions": len(questions),
@@ -75,11 +84,6 @@ def evaluate(
             for score in thresholds
         ],
     }
-
-
-def _more_methods(index: TopicIndex, questions: Sequence[Question], queries: np.ndarray) -> dict:
-    """Further ways of ranking chunks for each question, each as one sequence of chunk groups per question."""
-    return {}
 
 
 def _rank(results: Sequence[Sequence[str]], expected: Sequence[str]) -> int | None:

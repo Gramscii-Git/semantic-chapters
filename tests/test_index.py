@@ -226,6 +226,26 @@ class TopicIndexTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "dimension"):
             TopicIndex.model_validate(broken)
 
+    def test_claim_search_returns_the_claims_that_answer_and_can_rank_topics(self):
+        index = self.build()
+        [match] = index.search_claims((0, 1, .3), embedding_model="encoder", limit=1, min_score=.5)
+        self.assertEqual((match.topic, match.section, match.claim.text), (2, 1, "The invoice includes VAT."))
+        self.assertEqual(match.claim.evidence[0].chunk_id, "vat")
+        by_claims = index.search_summaries((1, 0, .3), embedding_model="encoder", limit=2, min_score=-1, rank="claims")
+        for match in by_claims:
+            self.assertAlmostEqual(match.score, 1.0, places=6)
+        by_sections = index.search_summaries((1, 0, .3), embedding_model="encoder", limit=2, min_score=-1)
+        self.assertLess(by_sections[1].score, .1)
+        with self.assertRaisesRegex(ValueError, "rank"):
+            index.search_summaries((1, 0, .3), embedding_model="encoder", limit=2, min_score=-1, rank="words")
+        self.checkpoint = self.checkpoint.with_name("without.sqlite")
+        without = self.build(SETTINGS.model_copy(update={"claim_embeddings": False}))
+        message = "this index holds no claim embeddings: search its summaries, or add them with embed-claims"
+        with self.assertRaisesRegex(ValueError, message):
+            without.search_claims((1, 0, .3), embedding_model="encoder", limit=1, min_score=-1)
+        with self.assertRaisesRegex(ValueError, message):
+            without.search_summaries((1, 0, .3), embedding_model="encoder", limit=1, min_score=-1, rank="claims")
+
     def test_an_index_built_without_claim_vectors_gains_the_same_ones(self):
         with_vectors = self.build()
         self.checkpoint = self.checkpoint.with_name("without.sqlite")

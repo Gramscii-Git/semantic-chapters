@@ -92,12 +92,18 @@ def main() -> None:
     build.add_argument("--runtime", type=Path, required=True)
     build.add_argument("--checkpoint", type=Path, required=True)
     build.add_argument("--output", type=Path, required=True)
-    search = commands.add_parser("search", help="search topic summaries and return source IDs")
-    search.add_argument("index", type=Path)
-    search.add_argument("query")
-    search.add_argument("--runtime", type=Path, required=True)
-    search.add_argument("--limit", type=int, required=True)
-    search.add_argument("--min-score", type=float, required=True)
+    search = commands.add_parser("search", help="search topics and show the claims of each that answer best")
+    claims = commands.add_parser("claims", help="search the claims of the whole index")
+    for parser_ in (search, claims):
+        parser_.add_argument("index", type=Path)
+        parser_.add_argument("query")
+        parser_.add_argument("--runtime", type=Path, required=True)
+        parser_.add_argument("--limit", type=int, required=True)
+        parser_.add_argument("--min-score", type=float, required=True)
+    search.add_argument("--claims", type=int, default=3, help="claims shown for each topic (default 3)")
+    search.add_argument("--rank", choices=("sections", "claims"), default="sections",
+                        help="score a topic by its best section or by its best claim")
+    search.add_argument("--full", action="store_true", help="show each topic's sections and summary too")
     evaluation = commands.add_parser("evaluate", help="measure how well an index finds the answers to known questions")
     evaluation.add_argument("index", type=Path)
     evaluation.add_argument("questions", type=Path)
@@ -105,11 +111,11 @@ def main() -> None:
     queries.add_argument("--runtime", type=Path)
     queries.add_argument("--query-embeddings", type=Path, help="a JSON array of vectors, one for each question")
     evaluation.add_argument("--passages", type=Path, help="a build input, to compare with searching its passages")
-    claims = commands.add_parser("embed-claims", help="add a vector for each claim to a saved index")
-    claims.add_argument("index", type=Path)
-    claims.add_argument("--runtime", type=Path, required=True)
-    claims.add_argument("--embedding-context-window", type=int, required=True)
-    claims.add_argument("--output", type=Path, required=True)
+    adding = commands.add_parser("embed-claims", help="add a vector for each claim to a saved index")
+    adding.add_argument("index", type=Path)
+    adding.add_argument("--runtime", type=Path, required=True)
+    adding.add_argument("--embedding-context-window", type=int, required=True)
+    adding.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     try:
         if args.command == "group":
@@ -120,6 +126,8 @@ def main() -> None:
             _evaluate(args)
         elif args.command == "embed-claims":
             _embed_claims(args)
+        elif args.command == "claims":
+            _claims(args)
         else:
             _search(args)
     except (OSError, KeyError, TypeError, ValueError, Timeout) as error:
@@ -180,17 +188,45 @@ def _build(args) -> None:
 
 
 def _search(args) -> None:
-    runtime = http_runtime(RuntimeSettings.model_validate_json(args.runtime.read_bytes()))
+    if args.claims < 0:
+        raise ValueError("--claims must not be negative")
     index = TopicIndex.model_validate_json(args.index.read_bytes())
-    if runtime.embedding_model != index.embedding_model:
-        raise ValueError("runtime and index must use the same embedding model")
-    query = tuple(unit_vectors(runtime.embed([args.query]), 1)[0])
-    for match in index.search_summaries(
-        query, embedding_model=runtime.embedding_model, limit=args.limit, min_score=args.min_score,
-    ):
-        result = match.model_dump(mode="json", exclude={"topic": {"sections": {"__all__": {"embedding"}}}})
-        result["topic"]["summary"] = match.topic.summary
+    query = _embed_queries(_runtime_for(index, args.runtime), [args.query])[0]
+    matches = index.search_summaries(
+        query, embedding_model=index.embedding_model, limit=args.limit, min_score=args.min_score, rank=args.rank,
+    )
+    shown = args.claims if index.holds_claim_embeddings else 0
+    every = sum(len(section.claim_embeddings or ()) for topic in index.topics for section in topic.sections)
+    claims = index.search_claims(
+        query, embedding_model=index.embedding_model, limit=every, min_score=-1,
+    ) if shown and matches else []
+    for match in matches:
+        topic = match.topic
+        result = {"score": match.score, "topic": topic.model_dump(
+            mode="json", include={"number", "title", "chunk_ids", "shared_chunk_ids"},
+        )}
+        if args.full:
+            result["topic"]["sections"] = topic.model_dump(
+                mode="json", include={"sections"}, exclude={"sections": {"__all__": {"embedding", "claim_embeddings"}}},
+            )["sections"]
+            result["topic"]["summary"] = topic.summary
+        if shown:
+            result["claims"] = [
+                {"score": item.score, "section": item.section, **item.claim.model_dump(mode="json")}
+                for item in claims if item.topic == topic.number
+            ][:shown]
         print(json.dumps(result, ensure_ascii=False))
+
+
+def _claims(args) -> None:
+    index = TopicIndex.model_validate_json(args.index.read_bytes())
+    query = _embed_queries(_runtime_for(index, args.runtime), [args.query])[0]
+    for match in index.search_claims(
+        query, embedding_model=index.embedding_model, limit=args.limit, min_score=args.min_score,
+    ):
+        section = index.topics[match.topic - 1].sections[match.section - 1]
+        print(json.dumps({"score": match.score, "topic": match.topic, "title": section.summary.title,
+                          "section": match.section, **match.claim.model_dump(mode="json")}, ensure_ascii=False))
 
 
 def _evaluate(args) -> None:

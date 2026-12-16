@@ -41,6 +41,9 @@ class EvaluationTest(unittest.TestCase):
             result["thresholds"],
             [{"min_score": score, "answered": 3, "correct": 2} for score in (.3, .35, .4, .45, .5, .55, .6, .65, .7)],
         )
+        self.assertMeasures(
+            result["methods"]["claims"], {"hit@1": .3333, "hit@3": 1.0, "mrr": .6111, "chunks_in_first": 1.0},
+        )
         self.assertNotIn("passages", evaluate(self.index, QUESTIONS, QUERIES)["methods"])
 
     def test_a_question_whose_answer_the_index_does_not_hold_is_named(self):
