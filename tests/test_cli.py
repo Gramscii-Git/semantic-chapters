@@ -325,7 +325,7 @@ class CommandTest(unittest.TestCase):
                 "--query-embeddings", directory / "queries.json", "--passages", directory / "passages.json",
             )
         self.assertEqual(result["questions"], 3)
-        self.assertEqual(result["methods"]["topics"]["mrr"], .8333)
+        self.assertEqual(result["methods"]["topics_by_section"]["mrr"], .8333)
         self.assertEqual(result["methods"]["passages"]["mrr"], .75)
 
     def test_group_reads_a_build_input(self):

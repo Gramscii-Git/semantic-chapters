@@ -56,7 +56,7 @@ semantic-chapters claims report-topics.json "Did the sample complete the test?" 
   --runtime runtime.json --limit 5 --min-score 0.4
 ```
 
-Use the same embedding space for input passages and search queries. `search` ranks topics by their closest claim when the index holds claim vectors, and otherwise by their closest section vector, which holds the section title, its verified claims, and its keyword text; `--rank sections` asks for the second way. It prints one line for each topic: its score, number, title and chunk IDs, and the claims of that topic closest to the question (`--claims`, 3 by default), each with its score, section and evidence. `--full` adds the topic's sections and summary. `claims` returns the closest claims of the whole index, one line each, with the topic and section they come from. Each claim has its own vector (`"claim_embeddings": true`, the default), stored as base64 of float32: the real example's index below weighs 1.78 MB with them and 0.37 MB without, about 19 MB for 1,000 passages at 768 dimensions. With `"claim_embeddings": false` the index holds none, and `semantic-chapters embed-claims INDEX --runtime runtime.json --embedding-context-window N --output OUT` adds them later, calling only the embedding model; an index built before 0.6.0 gains them the same way. A keyword retains only its text and nearest source chunk IDs. Its temporary vector is used during indexing to locate those chunks. A summary longer than the embedding model reads is embedded in pieces of whole lines, and its vector is their mean weighted by length. Repeated keywords, and those beyond `keyword_limit`, are dropped without another request.
+Use the same embedding space for input passages and search queries. `search` ranks topics by their closest section vector, which holds the section title, its verified claims, and its keyword text, and, when the index holds claim vectors, by the mean of that score and the score of their closest claim; `--rank sections` or `--rank claims` asks for one of the two alone. It prints one line for each topic: its score, number, title and chunk IDs, and the claims of that topic closest to the question (`--claims`, 3 by default), each with its score, section and evidence. `--full` adds the topic's sections and summary. `claims` returns the closest claims of the whole index, one line each, with the topic and section they come from. Each claim has its own vector (`"claim_embeddings": true`, the default), stored as base64 of float32: the real example's index below weighs 1.78 MB with them and 0.37 MB without, about 19 MB for 1,000 passages at 768 dimensions. With `"claim_embeddings": false` the index holds none, and `semantic-chapters embed-claims INDEX --runtime runtime.json --embedding-context-window N --output OUT` adds them later, calling only the embedding model; an index built before 0.6.0 gains them the same way. A keyword retains only its text and nearest source chunk IDs. Its temporary vector is used during indexing to locate those chunks. A summary longer than the embedding model reads is embedded in pieces of whole lines, and its vector is their mean weighted by length. Repeated keywords, and those beyond `keyword_limit`, are dropped without another request.
 
 The pipeline counts input tokens and reserves completion tokens before every generation request. Set the shared context window no higher than the smaller chat model context. Verification batching reserves room for both the candidate and the verdict. A large topic is summarized in multiple source batches. Each batch is the longest run of chunks that fits, found by doubling and then halving its length, so a batch of n chunks takes about 2 log2(n) token counts. A chunk that cannot fit on its own produces an explicit error and should be split before indexing.
 
@@ -104,21 +104,22 @@ The claims are the index's material, not prose: an application writes its answer
 
 ### How well it finds answers
 
-The index, its input, 100 factual questions with the passages that answer them, and the questions' vectors are in [bench/italy](https://github.com/Gramscii-Git/semantic-chapters/tree/main/bench/italy), under the article's license. `evaluate` measures any index this way, from vectors in a file and without a server:
+The index, its input, 100 factual questions and 30 general ones with the passages that answer them, and the questions' vectors are in [bench/italy](https://github.com/Gramscii-Git/semantic-chapters/tree/main/bench/italy), under the article's license. `evaluate` measures any index this way, from vectors in a file and without a server:
 
 ```sh
 semantic-chapters evaluate bench/italy/topics.json bench/italy/questions.json \
   --query-embeddings bench/italy/queries.json --passages bench/italy/build.json
 ```
 
-| Method | First result right | In the first three | Passages the first result gives to read |
-|---|---|---|---|
-| Topics, ranked by their closest section (`--rank sections`) | 88 of 100 | 99 | 10.5 |
-| Topics, ranked by their closest claim, as `search` ranks them | 97 of 100 | 100 | 10.7 |
-| Claims, then the passages they cite | 92 of 100 | 97 | 1 |
-| Passages, searched directly | 95 of 100 | 100 | 1 |
+| Method | Factual questions: first result right | General questions: first topic holds most of the theme |
+|---|---|---|
+| Topics, ranked by their closest section (`--rank sections`) | 88 of 100 | 26 of 30 |
+| Topics, ranked by their closest claim (`--rank claims`) | 97 of 100 | 20 of 30 |
+| Topics, ranked by the mean of the two, as `search` ranks them | 98 of 100 | 25 of 30 |
+| Claims, then the passages they cite | 92 of 100 | |
+| Passages, searched directly | 95 of 100 | |
 
-On this bench ranking topics by their closest claim, which is why `search` does so, finds the first topic right more often than ranking them by sections: 10 questions gain and 1 loses, which an exact sign test separates from chance (p = 0.012). The claims and a direct search of the passages are not separated (7 against 4, p = 0.55), and the topics narrow the document to a theme rather than to an answer. It is one document with questions answered in one place, and thematic questions are not measured. With `--runtime` instead of `--query-embeddings`, `evaluate` embeds the questions itself.
+A factual question ("Which is the poorest region of Italy by GDP per capita?") is answered by one claim, which a section's vector, holding all its claims, dilutes; a general question ("What does the article say about Italy's economy?") is answered by a whole section. The mean of the two scores keeps both: against ranking by sections it gains 10 factual questions and loses none (exact sign test, p = 0.002), and loses one general question. The claims and a direct search of the passages are not separated (7 against 4, p = 0.55), and the topics narrow the document to a theme rather than to an answer. It is one document, and its general questions are few. With `--runtime` instead of `--query-embeddings`, `evaluate` embeds the questions itself.
 
 ## Python API
 

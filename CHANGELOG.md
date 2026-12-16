@@ -9,10 +9,15 @@ A build started with 0.6.0 is finished with 0.6.0: its prompts change, and 0.6.1
   summary written again, as before.
 - llama.cpp's HTTP 500 "Compute error" is tried again like a busy status; any other 500 still stops the build, since a
   provider such as Regolo answers 500 to refuse an answer outside the schema.
-- `search` and `search_summaries` rank topics by their closest claim when the index holds claim vectors, by their
-  closest section otherwise; `--rank sections` asks for sections.
-- The bench holds 100 questions instead of 26. Ranking topics by their closest claim finds the first topic right 97
-  times instead of 88, 10 questions against 1 (p = 0.012); the README gives the new numbers.
+- `search` and `search_summaries` score a topic by the mean of its closest section and its closest claim when the
+  index holds claim vectors, by its closest section otherwise; `--rank sections`, `--rank claims` and `--rank both`
+  ask for one way.
+- The bench holds 100 factual questions instead of 26, and 30 general ones. On the factual ones the mean finds the
+  first topic right 98 times, sections 88 (10 questions against 0, p = 0.002); on the general ones the first topic
+  holds most of the theme 25 times, 26 by sections and 20 by claims.
+- `evaluate` reports topics ranked by sections, by claims and by both (`topics_by_section`, `topics_by_claim`,
+  `topics_by_both`), each with `holds_most`, how often the first topic holds as many of the question's passages as any
+  topic; its thresholds count the first topics of the ranking `search` uses.
 - The tests and the linter run on every pull request, on Python 3.11 to 3.14 and on 3.11 with the lowest dependencies;
   a release is published only when they pass.
 

@@ -124,9 +124,9 @@ def main() -> None:
         parser_.add_argument("--limit", type=int, required=True)
         parser_.add_argument("--min-score", type=float, required=True)
     search.add_argument("--claims", type=int, default=3, help="claims shown for each topic (default 3)")
-    search.add_argument("--rank", choices=("sections", "claims"), default="auto",
-                        help="score a topic by its best claim (the default when the index holds claim vectors) or by "
-                             "its best section")
+    search.add_argument("--rank", choices=("sections", "claims", "both"), default="auto",
+                        help="score a topic by its best section, its best claim, or the mean of the two (the default "
+                             "when the index holds claim vectors)")
     search.add_argument("--full", action="store_true", help="show each topic's sections and summary too")
     evaluation = commands.add_parser("evaluate", help="measure how well an index finds the answers to known questions")
     evaluation.add_argument("index", type=Path)
@@ -225,7 +225,7 @@ def _search(args) -> None:
     if args.claims < 0:
         raise ValueError("--claims must not be negative")
     index = TopicIndex.model_validate_json(args.index.read_bytes())
-    if args.rank == "claims" and not index.holds_claim_embeddings:
+    if args.rank in ("claims", "both") and not index.holds_claim_embeddings:
         raise ValueError(NO_CLAIM_EMBEDDINGS)  # before the question is paid for
     query = _embed_queries(_runtime_for(index, args.runtime), [args.query])[0]
     matches = index.search_summaries(

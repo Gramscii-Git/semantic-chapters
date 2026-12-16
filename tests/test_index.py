@@ -242,9 +242,17 @@ class TopicIndexTest(unittest.TestCase):
             (1, 0, .3), embedding_model="encoder", limit=2, min_score=-1, rank="sections",
         )
         self.assertLess(by_sections[1].score, .1)
-        # with claim vectors a topic is ranked by its closest claim, unless sections are asked
+        # with claim vectors a topic is scored by the mean of its closest section and its closest claim
         by_default = index.search_summaries((1, 0, .3), embedding_model="encoder", limit=2, min_score=-1)
-        self.assertEqual(by_default, by_claims)
+        self.assertEqual(by_default, index.search_summaries(
+            (1, 0, .3), embedding_model="encoder", limit=2, min_score=-1, rank="both",
+        ))
+        sections = {match.topic.number: match.score for match in by_sections}
+        claims = {match.topic.number: match.score for match in by_claims}
+        self.assertEqual([match.topic.number for match in by_default], [1, 2])
+        for match in by_default:
+            number = match.topic.number
+            self.assertAlmostEqual(match.score, (sections[number] + claims[number]) / 2, places=6)
         with self.assertRaisesRegex(ValueError, "rank"):
             index.search_summaries((1, 0, .3), embedding_model="encoder", limit=2, min_score=-1, rank="words")
         self.checkpoint = self.checkpoint.with_name("without.sqlite")
