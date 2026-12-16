@@ -40,11 +40,22 @@ class _Grouped(BaseModel):
     embedding: Embedding
 
 
-class GroupInput(BaseModel):
+class _Limits(BaseModel):
     model_config = ConfigDict(hide_input_in_errors=True)
     max_topics: Positive
     min_size: Positive | None = None
     max_size: Positive | None = None
+
+
+class GroupInput(_Limits):
+    passages: Annotated[tuple[_Grouped, ...], Field(min_length=1)]
+
+
+class _GroupedBuild(BaseModel):
+    """A build input read for grouping: its limits are those of its settings, so an error names them there."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
+    settings: _Limits
     passages: Annotated[tuple[_Grouped, ...], Field(min_length=1)]
 
 
@@ -93,15 +104,14 @@ def _group(path: Path) -> None:
     payload = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(payload, dict):
         raise TypeError("the input must be a JSON object")
-    limits = payload.get("settings", payload)  # a build input keeps its limits in its settings
-    limits = limits if isinstance(limits, dict) else {}
-    request = GroupInput.model_validate({
-        **{name: limits[name] for name in ("max_topics", "min_size", "max_size") if name in limits},
-        "passages": payload.get("passages"),
-    })
+    if "settings" in payload:  # a build input
+        request = _GroupedBuild.model_validate(payload)
+        limits = request.settings
+    else:
+        request = limits = GroupInput.model_validate(payload)
     result = group_passages(
         [item.chunk_id for item in request.passages], [item.embedding for item in request.passages],
-        max_topics=request.max_topics, min_size=request.min_size, max_size=request.max_size,
+        max_topics=limits.max_topics, min_size=limits.min_size, max_size=limits.max_size,
     )
     print(json.dumps({"topics": result.groups, "silhouette": result.silhouette, "reassignments": result.reassignments,
                       "shared": result.shared}))
@@ -111,8 +121,13 @@ def _build(args) -> None:
     paths = {getattr(args, name).resolve() for name in ("input", "runtime", "checkpoint", "output")}
     if len(paths) != 4:
         raise ValueError("input, runtime, checkpoint, and output must use distinct paths")
-    if not args.output.resolve().parent.is_dir():
-        raise ValueError(f"the output's directory {args.output.resolve().parent} does not exist")
+    output = args.output.resolve()  # checked before the build pays for anything
+    if output.is_dir():
+        raise ValueError(f"the output {output} is a directory")
+    if not output.parent.is_dir():
+        raise ValueError(f"the output's directory {output.parent} does not exist")
+    if not os.access(output.parent, os.W_OK | os.X_OK):
+        raise ValueError(f"the output's directory {output.parent} is not writable")
     request = BuildInput.model_validate_json(args.input.read_bytes())
     runtime = http_runtime(
         RuntimeSettings.model_validate_json(args.runtime.read_bytes()),

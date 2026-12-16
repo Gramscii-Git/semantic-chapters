@@ -5,6 +5,7 @@ import unittest
 from collections import Counter, defaultdict
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from semantic_chapters import (
@@ -15,7 +16,7 @@ from semantic_chapters import (
     TopicIndex,
     build_index,
 )
-from semantic_chapters.build import _KeywordResponse
+from semantic_chapters.build import _KeywordResponse, _named, _shown
 from semantic_chapters.generation import GenerationRequest, ModelOutputError, checked_output
 
 DOCUMENT = Document(
@@ -384,6 +385,18 @@ class TopicIndexTest(unittest.TestCase):
             'claims 1 ("Fifty cycles."), 3 ("No method."), 4 ("Elsewhere."), 5 ("Nothing.") require verbatim quotes'
             " from their cited source chunks", self.provider.requests["summary"][1].prompt,
         )
+
+    def test_a_feedback_names_five_claims_at_most_and_shows_the_start_of_a_long_text(self):
+        claims = [SimpleNamespace(text=f"Claim {number}.") for number in range(1, 8)]
+        self.assertEqual(
+            _named([1, 2, 2, 3, 4, 5, 6, 7], claims),
+            ('claims 1 ("Claim 1."), 2 ("Claim 2."), 3 ("Claim 3."), 4 ("Claim 4."), 5 ("Claim 5.") and 2 more', True),
+        )
+        self.assertEqual(_named([2, 2], claims), ('claim 2 ("Claim 2.")', False))
+        long = "The sample withstood forty cycles " * 5
+        shown = _shown(long)
+        self.assertEqual(shown, json.dumps(long[:120].rstrip() + "..."))
+        self.assertEqual(_shown("Short."), '"Short."')
 
     def test_short_quotes_are_refused_unless_they_are_the_whole_chunk(self):
         self.provider.overrides["summary"] = [json.dumps({"title": "Endurance protocol", "claims": [{

@@ -158,6 +158,25 @@ class CommandTest(unittest.TestCase):
             self.assertIn("semantic-chapters: ", self.failure("group", lone))
             lone.write_text('{"max_topics": 2, "passages": [{"chunk_id": "a"}]}', encoding="utf-8")
             self.assertIn("passages.0.embedding", self.failure("group", lone))
+            passage = '"passages": [{"chunk_id": "a", "embedding": [1, 0]}]'
+            lone.write_text('{"settings": {}, "max_topics": 2, ' + passage + "}", encoding="utf-8")
+            self.assertIn("settings.max_topics", self.failure("group", lone))  # a build input keeps them in settings
+            lone.write_text('{"settings": null, ' + passage + "}", encoding="utf-8")
+            self.assertRegex(self.failure("group", lone), r"settings\n.*valid dictionary")
+            lone.write_text('{"max_topics": 2}', encoding="utf-8")
+            self.assertRegex(self.failure("group", lone), r"passages\n.*Field required")
+            taken = self.failure("build", build, "--runtime", runtime, "--checkpoint", directory / "c.sqlite",
+                                 "--output", directory)
+            self.assertIn("is a directory", taken)
+            locked = directory / "locked"
+            locked.mkdir(mode=0o500)
+            try:
+                shut = self.failure("build", build, "--runtime", runtime, "--checkpoint", directory / "c.sqlite",
+                                    "--output", locked / "topics.json")
+            finally:
+                locked.chmod(0o700)
+            self.assertIn("is not writable", shut)
+            self.assertFalse((directory / "c.sqlite").exists())
             missing = self.failure("build", build, "--runtime", runtime, "--checkpoint", directory / "a.sqlite",
                                    "--output", directory / "absent" / "topics.json")
             self.assertIn("directory", missing)
