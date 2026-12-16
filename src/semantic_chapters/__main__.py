@@ -3,23 +3,49 @@
 import argparse
 import json
 import os
+import sqlite3
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Annotated
 
 from filelock import Timeout
-from pydantic import Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from .build import build_index
 from .clustering import group_passages, unit_vectors
 from .endpoints import RuntimeSettings, http_runtime
-from .index import Document, IndexSettings, Passage, Record, TopicIndex
+from .index import (
+    Document,
+    Embedding,
+    IndexSettings,
+    OpaqueID,
+    Passage,
+    Positive,
+    Record,
+    TopicIndex,
+)
 
 
 class BuildInput(Record):
     document: Document
     settings: IndexSettings
     passages: Annotated[tuple[Passage, ...], Field(min_length=1)]
+
+
+class _Grouped(BaseModel):
+    """What grouping reads of a passage: a build input's passages also carry their text."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
+    chunk_id: OpaqueID
+    embedding: Embedding
+
+
+class GroupInput(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+    max_topics: Positive
+    min_size: Positive | None = None
+    max_size: Positive | None = None
+    passages: Annotated[tuple[_Grouped, ...], Field(min_length=1)]
 
 
 def _write_index(output: Path, index: TopicIndex) -> None:
@@ -36,7 +62,7 @@ def _write_index(output: Path, index: TopicIndex) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(prog="semantic-chapters", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     grouping = commands.add_parser("group", help="group precomputed passage embeddings")
     grouping.add_argument("input", type=Path)
@@ -65,10 +91,17 @@ def main() -> None:
 
 def _group(path: Path) -> None:
     payload = json.loads(path.read_text(encoding="utf-8"))
-    passages = payload["passages"]
+    if not isinstance(payload, dict):
+        raise TypeError("the input must be a JSON object")
+    limits = payload.get("settings", payload)  # a build input keeps its limits in its settings
+    limits = limits if isinstance(limits, dict) else {}
+    request = GroupInput.model_validate({
+        **{name: limits[name] for name in ("max_topics", "min_size", "max_size") if name in limits},
+        "passages": payload.get("passages"),
+    })
     result = group_passages(
-        [item["chunk_id"] for item in passages], [item["embedding"] for item in passages],
-        max_topics=payload["max_topics"], min_size=payload.get("min_size"), max_size=payload.get("max_size"),
+        [item.chunk_id for item in request.passages], [item.embedding for item in request.passages],
+        max_topics=request.max_topics, min_size=request.min_size, max_size=request.max_size,
     )
     print(json.dumps({"topics": result.groups, "silhouette": result.silhouette, "reassignments": result.reassignments,
                       "shared": result.shared}))
@@ -78,16 +111,21 @@ def _build(args) -> None:
     paths = {getattr(args, name).resolve() for name in ("input", "runtime", "checkpoint", "output")}
     if len(paths) != 4:
         raise ValueError("input, runtime, checkpoint, and output must use distinct paths")
+    if not args.output.resolve().parent.is_dir():
+        raise ValueError(f"the output's directory {args.output.resolve().parent} does not exist")
     request = BuildInput.model_validate_json(args.input.read_bytes())
     runtime = http_runtime(
         RuntimeSettings.model_validate_json(args.runtime.read_bytes()),
         context_window=request.settings.context_window,
         embedding_context_window=request.settings.embedding_context_window,
     )
-    index = build_index(
-        request.passages, document=request.document, settings=request.settings, runtime=runtime,
-        checkpoint=args.checkpoint,
-    )
+    try:
+        index = build_index(
+            request.passages, document=request.document, settings=request.settings, runtime=runtime,
+            checkpoint=args.checkpoint,
+        )
+    except sqlite3.Error as error:
+        raise ValueError(f"checkpoint {args.checkpoint}: {error}") from error
     _write_index(args.output, index)
     unverified = sum(section.summary is None for topic in index.topics for section in topic.sections)
     # a low silhouette with topics_at_limit means the count came from max_topics rather than from the document

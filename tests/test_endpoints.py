@@ -96,6 +96,17 @@ class EndpointTest(unittest.TestCase):
             [body["add_special"] for path, body in server.calls if path == "/tokenize"], [False, False, True, False],
         )
 
+    def test_a_text_longer_than_the_embedder_reads_is_counted_for_the_caller_that_configured_a_window(self):
+        def short(path, body):
+            return (200, {"default_generation_settings": {"n_ctx": 4}}) if path == "/props" else llama_cpp(path, body)
+
+        with Server(short) as server:
+            config = settings(server.base, "llama.cpp")
+            # the build cuts such a text into pieces, so it needs the count and not a refusal
+            self.assertEqual(http_runtime(config, embedding_context_window=4).count_embedding_tokens("a b c d e"), 5)
+            with self.assertRaisesRegex(EndpointError, "embedding input exceeds server limit 4"):
+                http_runtime(config).count_embedding_tokens("a b c d e")
+
     def test_sampling_request_options_and_template_arguments_reach_the_server_and_a_cut_off_answer_asks_for_less(self):
         def chat(path, body):
             return 200, {"choices": [{"message": {"content": '{"title": "Endur'}, "finish_reason": "length"}]}
@@ -134,7 +145,7 @@ class EndpointTest(unittest.TestCase):
         pause.assert_called_once_with(1.0)
 
     def test_busy_answers_are_tried_again_and_refusals_are_not(self):
-        answers = [(503, {}), (429, {}), (200, {"data": [{"index": 0, "embedding": [1, 0]}]})]
+        answers = [(500, {}), (503, {}), (429, {}), (200, {"data": [{"index": 0, "embedding": [1, 0]}]})]
         answers.append((400, {"error": {"message": "the input    is too long"}}))
         with Server(lambda path, body: answers.pop(0)) as server, mock.patch(
             "semantic_chapters.endpoints.time.sleep",
@@ -143,5 +154,5 @@ class EndpointTest(unittest.TestCase):
             self.assertEqual(runtime.embed(["text"]), [[1, 0]])
             with self.assertRaisesRegex(EndpointError, re.escape('HTTP 400: {"error": {"message": "the input is too long"}}')):
                 runtime.embed(["text"])
-        self.assertEqual(len(server.calls), 4)
-        self.assertEqual([call.args for call in pause.call_args_list], [(1.0,), (2.0,)])
+        self.assertEqual(len(server.calls), 5)
+        self.assertEqual([call.args for call in pause.call_args_list], [(1.0,), (2.0,), (4.0,)])

@@ -22,7 +22,8 @@ from pydantic import (
 from .generation import GenerationRequest, ModelOutputError, Runtime
 from .index import Record, Text
 
-TRANSIENT = frozenset({408, 425, 429, 502, 503, 504})  # busy or unreachable: a later attempt may not get them
+# busy, unreachable or failing on its own account: a later attempt may not get them
+TRANSIENT = frozenset({408, 425, 429, 500, 502, 503, 504})
 FIXED = frozenset({  # what each chat request sets itself
     "model", "messages", "response_format", "add_generation_prompt", "chat_template_kwargs", "max_tokens", "stream",
 })
@@ -193,7 +194,9 @@ def http_runtime(
         else:
             count = vllm_count(endpoint, {"model": endpoint.model, "prompt": text, "add_special_tokens": True})
         limit = checked_window(endpoint, embedding_context_window)
-        if count > limit:
+        # a caller that configured a window compares the count with it, and may cut the text: only without one is the
+        # server's limit enforced here
+        if embedding_context_window is None and count > limit:
             raise EndpointError(f"{endpoint.model}: embedding input exceeds server limit {limit}")
         return count
 

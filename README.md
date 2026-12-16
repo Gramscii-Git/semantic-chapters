@@ -41,7 +41,7 @@ Each endpoint names its server's `api`: `vllm` (the default) or `llama.cpp`. A v
 }
 ```
 
-`sampling` holds the generation parameters sent with each chat request, such as `temperature`, `top_p` or `seed`; without it the server's defaults apply. `request_options` holds a provider's own fields, sent as given with each request to `url`: a hosted provider that may answer with another model when the asked one is busy needs its switch here, such as Regolo's `{"disable_fallbacks": true}`. `chat_template_kwargs` is sent with each chat request and with its token count. Each attempt waits at most `timeout` seconds for an answer. A refused connection, a timeout or a busy status (408, 425, 429, 502, 503, 504) is tried again `retries` times, after 1, 2, 4 seconds and so on; any other error stops the build, which the checkpoint resumes.
+`sampling` holds the generation parameters sent with each chat request, such as `temperature`, `top_p` or `seed`; without it the server's defaults apply. `request_options` holds a provider's own fields, sent as given with each request to `url`: a hosted provider that may answer with another model when the asked one is busy needs its switch here, such as Regolo's `{"disable_fallbacks": true}`. `chat_template_kwargs` is sent with each chat request and with its token count. Each attempt waits at most `timeout` seconds for an answer. A refused connection, a timeout, or a busy or failing status (408, 425, 429, 500, 502, 503, 504) is tried again `retries` times, after 1, 2, 4 seconds and so on; any other error stops the build, which the checkpoint resumes.
 
 Save the downloaded samples as `build.json` and `runtime.json` in your working directory, then run:
 
