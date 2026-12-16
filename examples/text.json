@@ -1,0 +1,35 @@
+{
+  "document": {
+    "document_id": "report-42",
+    "source_language": "English",
+    "output_language": "English",
+    "document_category": "test report"
+  },
+  "settings": {
+    "max_topics": 5,
+    "keyword_limit": 5,
+    "chunks_per_keyword": 3,
+    "max_attempts": 3,
+    "context_window": 8192,
+    "max_output_tokens": 768,
+    "embedding_context_window": 4096
+  },
+  "passages": [
+    {
+      "chunk_id": "test-method",
+      "text": "The samples underwent 40 cycles."
+    },
+    {
+      "chunk_id": "test-results",
+      "text": "All samples completed the cycles."
+    },
+    {
+      "chunk_id": "billing-period",
+      "text": "The invoice covers April."
+    },
+    {
+      "chunk_id": "billing-total",
+      "text": "The invoice total includes VAT."
+    }
+  ]
+}

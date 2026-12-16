@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from .build import EMBED_BATCH, build_index, embed_claims
 from .clustering import group_passages, unit_vectors
-from .endpoints import RuntimeSettings, http_runtime
+from .endpoints import EndpointError, RuntimeSettings, http_runtime
 from .evaluation import Questions, evaluate
 from .generation import Runtime
 from .index import (
@@ -58,6 +58,19 @@ class _Passages(BaseModel):
 
     model_config = ConfigDict(hide_input_in_errors=True)
     passages: Annotated[tuple[Passage, ...], Field(min_length=1)]
+
+
+class _Text(BaseModel):
+    """A passage to embed: its other fields stay as they are."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
+    chunk_id: OpaqueID
+    text: Annotated[str, Field(strict=True, min_length=1)]
+
+
+class _Texts(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+    passages: Annotated[tuple[_Text, ...], Field(min_length=1)]
 
 
 class _GroupedBuild(BaseModel):
@@ -111,6 +124,10 @@ def main() -> None:
     queries.add_argument("--runtime", type=Path)
     queries.add_argument("--query-embeddings", type=Path, help="a JSON array of vectors, one for each question")
     evaluation.add_argument("--passages", type=Path, help="a build input, to compare with searching its passages")
+    embedding = commands.add_parser("embed", help="add a vector to each passage of an input")
+    embedding.add_argument("input", type=Path)
+    embedding.add_argument("--runtime", type=Path, required=True)
+    embedding.add_argument("--output", type=Path, required=True)
     adding = commands.add_parser("embed-claims", help="add a vector for each claim to a saved index")
     adding.add_argument("index", type=Path)
     adding.add_argument("--runtime", type=Path, required=True)
@@ -124,6 +141,8 @@ def main() -> None:
             _build(args)
         elif args.command == "evaluate":
             _evaluate(args)
+        elif args.command == "embed":
+            _embed(args)
         elif args.command == "embed-claims":
             _embed_claims(args)
         elif args.command == "claims":
@@ -239,6 +258,34 @@ def _evaluate(args) -> None:
         queries = TypeAdapter(tuple[Embedding, ...]).validate_json(args.query_embeddings.read_bytes())
     passages = _Passages.model_validate_json(args.passages.read_bytes()).passages if args.passages else None
     print(json.dumps(evaluate(index, questions, queries, passages=passages)))
+
+
+def _embed(args) -> None:
+    """Each passage's text embedded whole, as a document: a passage is never cut, since its text is what quotes are
+    checked against. The whole input is embedded again if the embedder stops halfway."""
+    _check_paths(args, "input", "runtime", "output")
+    payload = json.loads(args.input.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise TypeError("the input must be a JSON object")
+    passages = _Texts.model_validate(payload).passages
+    runtime = http_runtime(RuntimeSettings.model_validate_json(args.runtime.read_bytes()))  # the server's limit holds
+    vectors = []
+    for start in range(0, len(passages), EMBED_BATCH):
+        batch = passages[start:start + EMBED_BATCH]
+        try:
+            embedded = runtime.embed([item.text for item in batch])
+        except EndpointError:
+            for item in batch:  # name the passage: the limit is checked before a text is sent
+                try:
+                    runtime.embed([item.text])
+                except EndpointError as error:
+                    raise EndpointError(f"passage {item.chunk_id!r}: {error}") from error
+            raise
+        vectors.extend(unit_vectors(embedded, len(batch)).tolist())
+    for item, vector in zip(payload["passages"], vectors, strict=True):
+        item["embedding"] = vector
+    _write(args.output, json.dumps(payload, ensure_ascii=False))
+    print(json.dumps({"output": str(args.output), "passages": len(vectors), "dimension": len(vectors[0])}))
 
 
 def _embed_claims(args) -> None:

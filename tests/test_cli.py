@@ -71,6 +71,9 @@ class CommandTest(unittest.TestCase):
     def test_embed_claims_adds_vectors_to_an_index_built_without_them(self):
         self.served(self.exercise_embed_claims)
 
+    def test_embed_adds_a_vector_to_each_passage_and_names_one_too_long(self):
+        self.served(self.exercise_embed)
+
     def served(self, exercise):
         with tempfile.TemporaryDirectory() as temporary, ThreadingHTTPServer(("127.0.0.1", 0), ModelServer) as server:
             worker = Thread(target=server.serve_forever)
@@ -148,6 +151,25 @@ class CommandTest(unittest.TestCase):
         same = self.failure("embed-claims", directory / "claims.json", "--runtime", runtime,
                             "--embedding-context-window", 1024, "--output", directory / "claims.json")
         self.assertIn("distinct", same)
+
+    def exercise_embed(self, directory: Path, port: int):
+        runtime, _ = self.inputs(directory, port)
+        text = directory / "text.json"
+        text.write_text(json.dumps({"max_topics": 2, "passages": [
+            {"chunk_id": "a", "text": "The sample completed the whole fatigue test.", "embedding": [9, 9]},
+            {"chunk_id": "b", "text": "The invoice covers April."},
+        ]}), encoding="utf-8")
+        output = directory / "passages.json"
+        result = self.command("embed", text, "--runtime", runtime, "--output", output)
+        self.assertEqual(result, {"output": str(output), "passages": 2, "dimension": 2})
+        written = json.loads(output.read_text(encoding="utf-8"))
+        self.assertEqual(written["max_topics"], 2)
+        self.assertEqual([item["embedding"] for item in written["passages"]], [[1, 0], [1, 0]])
+        self.assertEqual(written["passages"][1]["text"], "The invoice covers April.")
+        self.command("group", output)
+        short, _ = self.inputs(directory, port, tokenize="/tokenize/short")
+        refused = self.failure("embed", text, "--runtime", short, "--output", output)
+        self.assertIn("passage 'a': embedder: embedding input exceeds server limit 6", refused)
 
     def exercise_cli(self, directory: Path, port: int):
         runtime, data = self.inputs(directory, port)
