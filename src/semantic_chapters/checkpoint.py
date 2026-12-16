@@ -1,4 +1,4 @@
-"""Store verified topic build stages and resume only an identical build."""
+"""Store verified topic build stages, and resume a build whose stages would come out the same."""
 
 import hashlib
 import json

@@ -22,8 +22,9 @@ from pydantic import (
 from .generation import GenerationRequest, ModelOutputError, Runtime
 from .index import Record, Text
 
-# busy, unreachable or failing on its own account: a later attempt may not get them
-TRANSIENT = frozenset({408, 425, 429, 500, 502, 503, 504})
+# busy or unreachable: a later attempt may not get them. Not 500: a provider such as Regolo answers it to refuse an
+# answer that does not fit the schema, and asking again would pay for the same answer
+TRANSIENT = frozenset({408, 425, 429, 502, 503, 504})
 FIXED = frozenset({  # what each chat request sets itself
     "model", "messages", "response_format", "add_generation_prompt", "chat_template_kwargs", "max_tokens", "stream",
 })

@@ -145,8 +145,9 @@ class EndpointTest(unittest.TestCase):
         pause.assert_called_once_with(1.0)
 
     def test_busy_answers_are_tried_again_and_refusals_are_not(self):
-        answers = [(500, {}), (503, {}), (429, {}), (200, {"data": [{"index": 0, "embedding": [1, 0]}]})]
+        answers = [(503, {}), (429, {}), (200, {"data": [{"index": 0, "embedding": [1, 0]}]})]
         answers.append((400, {"error": {"message": "the input    is too long"}}))
+        answers.append((500, {"error": {"message": "the answer does not fit the schema"}}))  # as Regolo refuses
         with Server(lambda path, body: answers.pop(0)) as server, mock.patch(
             "semantic_chapters.endpoints.time.sleep",
         ) as pause:
@@ -155,5 +156,7 @@ class EndpointTest(unittest.TestCase):
             refusal = re.escape('HTTP 400: {"error": {"message": "the input is too long"}}')
             with self.assertRaisesRegex(EndpointError, refusal):
                 runtime.embed(["text"])
+            with self.assertRaisesRegex(EndpointError, "HTTP 500: .*does not fit the schema"):
+                runtime.embed(["text"])
         self.assertEqual(len(server.calls), 5)
-        self.assertEqual([call.args for call in pause.call_args_list], [(1.0,), (2.0,), (4.0,)])
+        self.assertEqual([call.args for call in pause.call_args_list], [(1.0,), (2.0,)])
