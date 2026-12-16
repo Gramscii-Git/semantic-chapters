@@ -1,4 +1,4 @@
-"""Group passages, build a verified topic index, or search a saved index."""
+"""Group passages, build a verified topic index, search a saved index, or measure how well it finds answers."""
 
 import argparse
 import json
@@ -9,11 +9,13 @@ from tempfile import NamedTemporaryFile
 from typing import Annotated
 
 from filelock import Timeout
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
-from .build import build_index
+from .build import EMBED_BATCH, build_index
 from .clustering import group_passages, unit_vectors
 from .endpoints import RuntimeSettings, http_runtime
+from .evaluation import Questions, evaluate
+from .generation import Runtime
 from .index import (
     Document,
     Embedding,
@@ -49,6 +51,13 @@ class _Limits(BaseModel):
 
 class GroupInput(_Limits):
     passages: Annotated[tuple[_Grouped, ...], Field(min_length=1)]
+
+
+class _Passages(BaseModel):
+    """The passages of a build input, or of any object that holds them with their vectors."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
+    passages: Annotated[tuple[Passage, ...], Field(min_length=1)]
 
 
 class _GroupedBuild(BaseModel):
@@ -88,12 +97,21 @@ def main() -> None:
     search.add_argument("--runtime", type=Path, required=True)
     search.add_argument("--limit", type=int, required=True)
     search.add_argument("--min-score", type=float, required=True)
+    evaluation = commands.add_parser("evaluate", help="measure how well an index finds the answers to known questions")
+    evaluation.add_argument("index", type=Path)
+    evaluation.add_argument("questions", type=Path)
+    queries = evaluation.add_mutually_exclusive_group(required=True)
+    queries.add_argument("--runtime", type=Path)
+    queries.add_argument("--query-embeddings", type=Path, help="a JSON array of vectors, one for each question")
+    evaluation.add_argument("--passages", type=Path, help="a build input, to compare with searching its passages")
     args = parser.parse_args()
     try:
         if args.command == "group":
             _group(args.input)
         elif args.command == "build":
             _build(args)
+        elif args.command == "evaluate":
+            _evaluate(args)
         else:
             _search(args)
     except (OSError, KeyError, TypeError, ValueError, Timeout) as error:
@@ -161,6 +179,34 @@ def _search(args) -> None:
         result = match.model_dump(mode="json", exclude={"topic": {"sections": {"__all__": {"embedding"}}}})
         result["topic"]["summary"] = match.topic.summary
         print(json.dumps(result, ensure_ascii=False))
+
+
+def _evaluate(args) -> None:
+    index = TopicIndex.model_validate_json(args.index.read_bytes())
+    questions = Questions.model_validate_json(args.questions.read_bytes()).questions
+    if args.runtime:
+        runtime = _runtime_for(index, args.runtime)
+        queries = _embed_queries(runtime, [item.question for item in questions])
+    else:
+        queries = TypeAdapter(tuple[Embedding, ...]).validate_json(args.query_embeddings.read_bytes())
+    passages = _Passages.model_validate_json(args.passages.read_bytes()).passages if args.passages else None
+    print(json.dumps(evaluate(index, questions, queries, passages=passages)))
+
+
+def _runtime_for(index: TopicIndex, path: Path) -> Runtime:
+    runtime = http_runtime(RuntimeSettings.model_validate_json(path.read_bytes()))
+    if runtime.embedding_model != index.embedding_model:
+        raise ValueError("runtime and index must use the same embedding model")
+    return runtime
+
+
+def _embed_queries(runtime: Runtime, texts: list[str]) -> list[tuple[float, ...]]:
+    """Each text as a unit query vector, sent to the embedder in batches."""
+    vectors = []
+    for start in range(0, len(texts), EMBED_BATCH):
+        batch = texts[start:start + EMBED_BATCH]
+        vectors.extend(map(tuple, unit_vectors(runtime.embed(batch), len(batch))))
+    return vectors
 
 
 if __name__ == "__main__":

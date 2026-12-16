@@ -46,6 +46,7 @@ STAGE_FORMAT = 2  # what a saved stage holds: raise it when a stage of this vers
 # the settings a saved stage depends on; the others say how hard to try, how to pack and what to do on failure, and may
 # change between the runs of one checkpoint
 STAGE_SETTINGS = frozenset({"keyword_limit", "chunks_per_keyword", "min_quote_length"})
+EMBED_BATCH = 32  # texts sent to the embedder in one request
 NAMED_CLAIMS, NAMED_LENGTH = 5, 120  # how many failed claims a feedback names, and the characters it shows of each
 
 

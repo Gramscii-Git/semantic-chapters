@@ -8,6 +8,8 @@ from pathlib import Path
 from threading import Thread
 from typing import ClassVar
 
+from test_index import DOCUMENT, PASSAGES, SETTINGS, Provider
+
 from semantic_chapters import TopicIndex, build_index
 from semantic_chapters.__main__ import BuildInput
 from semantic_chapters.endpoints import RuntimeSettings, http_runtime
@@ -186,6 +188,31 @@ class CommandTest(unittest.TestCase):
                                   "--output", directory / "topics.json")
             self.assertIn("checkpoint", broken)
             self.assertIn("not a database", broken)
+
+    def test_evaluate_reads_query_embeddings_and_calls_no_server(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            index = build_index(
+                PASSAGES, document=DOCUMENT, settings=SETTINGS, runtime=Provider().runtime(),
+                checkpoint=directory / "build.sqlite",
+            )
+            (directory / "topics.json").write_text(index.model_dump_json(), encoding="utf-8")
+            (directory / "questions.json").write_text(json.dumps({"questions": [
+                {"question": "How many cycles?", "chunk_ids": ["result"]},
+                {"question": "Is VAT included?", "chunk_ids": ["vat"]},
+                {"question": "Which month?", "chunk_ids": ["invoice"]},
+            ]}), encoding="utf-8")
+            (directory / "queries.json").write_text("[[1, 0, 0.3], [0, 1, 0.3], [1, 0, 0.3]]", encoding="utf-8")
+            (directory / "passages.json").write_text(json.dumps({"passages": [
+                item.model_dump(mode="json") for item in PASSAGES
+            ]}), encoding="utf-8")
+            result = self.command(
+                "evaluate", directory / "topics.json", directory / "questions.json",
+                "--query-embeddings", directory / "queries.json", "--passages", directory / "passages.json",
+            )
+        self.assertEqual(result["questions"], 3)
+        self.assertEqual(result["methods"]["topics"]["mrr"], .8333)
+        self.assertEqual(result["methods"]["passages"]["mrr"], .75)
 
     def test_group_reads_a_build_input(self):
         result = subprocess.run(
