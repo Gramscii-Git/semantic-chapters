@@ -177,6 +177,12 @@ class CommandTest(unittest.TestCase):
         self.assertNotIn("embedding", result["topic"]["sections"][0])
         self.assertNotIn("claim_embeddings", result["topic"]["sections"][0])
         result = self.command("claims", output, "fatigue", "--runtime", runtime, "--limit", 1, "--min-score", .5)
+        prefixed = json.loads(runtime.read_text(encoding="utf-8"))
+        prefixed["embeddings"]["query_prefix"] = "query: "
+        (directory / "prefixed.json").write_text(json.dumps(prefixed), encoding="utf-8")
+        refused = self.failure("search", output, "fatigue", "--runtime", directory / "prefixed.json", "--limit", 1,
+                               "--min-score", .5)
+        self.assertIn("runtime and index must write texts for the embedder the same way", refused)
         self.assertEqual((result["topic"], result["section"], result["title"]), (1, 1, "Fatigue testing"))
         self.assertEqual(result["evidence"][0]["chunk_id"], " row ")
 

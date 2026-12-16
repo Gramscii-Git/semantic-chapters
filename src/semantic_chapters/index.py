@@ -179,6 +179,8 @@ class TopicIndex(Record):
     silhouette: Similarity
     reassignments: tuple[Reassignment, ...]
     topics: Annotated[tuple[Topic, ...], Field(min_length=1)]
+    # how the build wrote texts for the embedder (Runtime.embedding_space): queries must be written the same way
+    embedding_space: Annotated[str, StringConstraints(strict=True)] = ""
 
     @model_validator(mode="after")
     def check_membership(self) -> Self:

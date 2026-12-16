@@ -262,15 +262,18 @@ def _runtime_for(index: TopicIndex, path: Path) -> Runtime:
     runtime = http_runtime(RuntimeSettings.model_validate_json(path.read_bytes()))
     if runtime.embedding_model != index.embedding_model:
         raise ValueError("runtime and index must use the same embedding model")
+    if runtime.embedding_space != index.embedding_space:
+        raise ValueError("runtime and index must write texts for the embedder the same way")
     return runtime
 
 
 def _embed_queries(runtime: Runtime, texts: list[str]) -> list[tuple[float, ...]]:
     """Each text as a unit query vector, sent to the embedder in batches."""
+    embed = runtime.embed_queries or runtime.embed
     vectors = []
     for start in range(0, len(texts), EMBED_BATCH):
         batch = texts[start:start + EMBED_BATCH]
-        vectors.extend(map(tuple, unit_vectors(runtime.embed(batch), len(batch))))
+        vectors.extend(map(tuple, unit_vectors(embed(batch), len(batch))))
     return vectors
 
 

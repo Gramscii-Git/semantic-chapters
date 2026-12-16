@@ -167,6 +167,8 @@ def embed_claims(index: TopicIndex, runtime: Runtime, *, embedding_context_windo
     claim_embeddings false, lacks. Only the embedder is called; vectors already there are computed again."""
     if TypeAdapter(Text).validate_python(runtime.embedding_model) != index.embedding_model:
         raise ValueError("runtime and index must use the same embedding model")
+    if runtime.embedding_space != index.embedding_space:
+        raise ValueError("runtime and index must write texts for the embedder the same way")
     payload = index.model_dump()
     for topic, saved in zip(payload["topics"], index.topics, strict=True):
         for section, kept in zip(topic["sections"], saved.sections, strict=True):
@@ -220,7 +222,7 @@ def build_index(
         "format": STAGE_FORMAT,
         "document": document.model_dump(),
         "settings": settings.model_dump(include=set(STAGE_SETTINGS)),
-        "models": requests.models,
+        "models": {**requests.models, "embedding_space": runtime.embedding_space},
         "prompts": requests.prompts,
         "schemas": requests.schemas,
         "groups": builder.grouping.groups,
@@ -237,7 +239,7 @@ def build_index(
     return TopicIndex(
         document=document, embedding_model=requests.models["embedding_model"],
         generation_model=requests.models["generation_model"], verification_model=requests.models["verification_model"],
-        silhouette=builder.grouping.silhouette, topics=topics,
+        silhouette=builder.grouping.silhouette, topics=topics, embedding_space=runtime.embedding_space,
         reassignments=tuple(
             Reassignment(chunk_id=item, from_topic=before, to_topic=after)
             for item, before, after in builder.grouping.reassignments
@@ -336,8 +338,11 @@ class _IndexBuild:
         if not all(map(self.embeddable, terms)):
             raise InputBudgetError("a keyword exceeds the configured embedding context")
         pieces = self.pieces([draft.title, *(claim.text for claim in draft.claims), *terms])
-        inputs = [*pieces, *terms]
-        embedded = unit_vectors(self.runtime.embed(inputs), len(inputs))
+        # a keyword finds its chunks as a question would, so it is embedded as a query
+        embed_terms = self.runtime.embed_queries or self.runtime.embed
+        embedded = np.vstack([
+            unit_vectors(self.runtime.embed(pieces), len(pieces)), unit_vectors(embed_terms(list(terms)), len(terms)),
+        ])
         chunk_vectors = np.asarray([self.vectors[item] for item in ids])
         if embedded.shape[1] != chunk_vectors.shape[1]:
             raise ValueError("summary, keyword, and source embeddings must share one dimension")

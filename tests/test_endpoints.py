@@ -109,6 +109,41 @@ class EndpointTest(unittest.TestCase):
                 http_runtime(config).embed(["a b", "a b c d e"])
         self.assertNotIn("/v1/embeddings", [path for path, body in server.calls])
 
+    def test_prefixes_go_before_documents_and_queries_and_the_longer_one_is_counted(self):
+        def vllm(path, body):
+            if path == "/tokenize":
+                return 200, {"count": len(body["prompt"].split()), "max_model_len": 512}
+            return 200, {"data": [{"index": i, "embedding": [1, 0]} for i in range(len(body["input"]))]}
+
+        with Server(vllm) as server:
+            chat = {"url": server.base + "/v1/chat/completions", "tokenize_url": server.base + "/tokenize"}
+            embeddings = {
+                "model": "embedder", "url": server.base + "/v1/embeddings", "tokenize_url": server.base + "/tokenize",
+                "document_prefix": "title: none | text: ", "query_prefix": "task: search result | query: ",
+            }
+            config = RuntimeSettings.model_validate({
+                "generation": {"model": "writer", **chat}, "verification": {"model": "verifier", **chat},
+                "embeddings": embeddings,
+            })
+            runtime = http_runtime(config, embedding_context_window=512)
+            runtime.embed(["a"])
+            runtime.embed_queries(["a"])
+            self.assertEqual(runtime.count_embedding_tokens("a"), 6)
+        sent = [body for path, body in server.calls]
+        self.assertEqual(sent[0]["input"], ["title: none | text: a"])
+        self.assertEqual(sent[1]["input"], ["task: search result | query: a"])
+        self.assertEqual(sent[2]["prompt"], "task: search result | query: a")
+        self.assertEqual(
+            json.loads(runtime.embedding_space),
+            {"document": "title: none | text: ", "query": "task: search result | query: "},
+        )
+        self.assertEqual(http_runtime(settings("http://127.0.0.1:9")).embedding_space, "")
+        with self.assertRaises(ValidationError):
+            RuntimeSettings.model_validate({
+                "generation": {"model": "writer", "query_prefix": "query: ", **chat},
+                "verification": {"model": "verifier", **chat}, "embeddings": embeddings,
+            })
+
     def test_sampling_request_options_and_template_arguments_reach_the_server_and_a_cut_off_answer_asks_for_less(self):
         def chat(path, body):
             return 200, {"choices": [{"message": {"content": '{"title": "Endur'}, "finish_reason": "length"}]}

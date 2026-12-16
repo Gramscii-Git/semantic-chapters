@@ -246,6 +246,25 @@ class TopicIndexTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, message):
             without.search_summaries((1, 0, .3), embedding_model="encoder", limit=1, min_score=-1, rank="claims")
 
+    def test_keywords_are_embedded_as_queries_and_the_rest_as_documents(self):
+        queries = []
+
+        def embed_queries(texts):
+            queries.extend(texts)
+            return self.provider.embed(texts)
+
+        base = self.provider.runtime()
+        runtime = Runtime(*(getattr(base, name) for name in (
+            "generation_model", "verification_model", "embedding_model", "generate", "embed", "count_input_tokens",
+            "count_embedding_tokens",
+        )), embed_queries=embed_queries, embedding_space="prefixed")
+        index = build_index(PASSAGES, document=DOCUMENT, settings=SETTINGS, runtime=runtime, checkpoint=self.checkpoint)
+        self.assertEqual(queries, ["stress test", "VAT"])
+        self.assertEqual(self.provider.embedding_inputs.count("stress test"), 1)  # once: as a query, not as a document
+        self.assertEqual(index.embedding_space, "prefixed")
+        with self.assertRaisesRegex(ValueError, "the same way"):
+            embed_claims(index, self.provider.runtime(), embedding_context_window=1024)
+
     def test_an_index_built_without_claim_vectors_gains_the_same_ones(self):
         with_vectors = self.build()
         self.checkpoint = self.checkpoint.with_name("without.sqlite")
