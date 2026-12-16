@@ -152,7 +152,8 @@ class EndpointTest(unittest.TestCase):
         ) as pause:
             runtime = http_runtime(settings(server.base))
             self.assertEqual(runtime.embed(["text"]), [[1, 0]])
-            with self.assertRaisesRegex(EndpointError, re.escape('HTTP 400: {"error": {"message": "the input is too long"}}')):
+            refusal = re.escape('HTTP 400: {"error": {"message": "the input is too long"}}')
+            with self.assertRaisesRegex(EndpointError, refusal):
                 runtime.embed(["text"])
         self.assertEqual(len(server.calls), 5)
         self.assertEqual([call.args for call in pause.call_args_list], [(1.0,), (2.0,), (4.0,)])

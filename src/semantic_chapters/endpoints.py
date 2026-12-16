@@ -178,7 +178,8 @@ def http_runtime(
 
     def embed(texts: list[str]) -> list[list[float]]:
         endpoint = config.embeddings
-        reply = _call(str(endpoint.url), {**endpoint.request_options, "model": endpoint.model, "input": texts}, endpoint)
+        payload = {**endpoint.request_options, "model": endpoint.model, "input": texts}
+        reply = _call(str(endpoint.url), payload, endpoint)
         try:
             entries = sorted(reply["data"], key=lambda item: item["index"])
             if [entry["index"] for entry in entries] != list(range(len(texts))):

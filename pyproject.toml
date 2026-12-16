@@ -26,5 +26,11 @@ where = ["src"]
 [tool.setuptools.package-data]
 semantic_chapters = ["prompts/*.md"]
 
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+extend-select = ["E501"]
+
 [tool.ruff.lint.isort]
 known-first-party = ["semantic_chapters"]

@@ -295,7 +295,10 @@ class TopicIndexTest(unittest.TestCase):
 
     def test_long_topics_use_bounded_sections(self):
         passages = tuple(
-            Passage(chunk_id=str(i), text="The sample completed the test. " + ("source " * 25) + str(i), embedding=(1, 0, 0))
+            Passage(
+                chunk_id=str(i), embedding=(1, 0, 0),
+                text="The sample completed the test. " + ("source " * 25) + str(i),
+            )
             for i in range(5)
         )
         settings = SETTINGS.model_copy(update={"context_window": 240, "max_output_tokens": 45})
@@ -325,8 +328,9 @@ class TopicIndexTest(unittest.TestCase):
     def test_quotes_match_across_line_breaks_and_typographic_variants(self):
         passages = (Passage(
             chunk_id="pdf", embedding=(1, 0, 0),
-            text="The sample\nwithstood \u201cforty\u201d cy\u00adcles at 20 \u2103 under cognitive\u00adonly\nsupport, as identi-\nfied"
-                 " in 2000\u20132025 against COVID-\n19, with a change of \u22125% in strength and -3% in mass, - 2% in size.",
+            text="The sample\nwithstood \u201cforty\u201d cy\u00adcles at 20 \u2103 under cognitive\u00adonly\nsupport,"
+                 " as identi-\nfied in 2000\u20132025 against COVID-\n19, with a change of \u22125% in strength"
+                 " and -3% in mass, - 2% in size.",
         ),)
         claims = [
             ('The sample withstood "forty" cycles at 20 \u00b0C under cognitive-only support, as identified', True),
@@ -415,7 +419,9 @@ class TopicIndexTest(unittest.TestCase):
             Passage(chunk_id=str(i), text=f"The sample completed test number {i}.", embedding=(1, 0, 0))
             for i in range(200)
         )
-        settings = SETTINGS.model_copy(update={"max_topics": 1, "context_window": 100_000, "embedding_context_window": 100_000})
+        settings = SETTINGS.model_copy(
+            update={"max_topics": 1, "context_window": 100_000, "embedding_context_window": 100_000},
+        )
         index = build_index(passages, document=DOCUMENT, settings=settings, runtime=self.provider.runtime(),
                             checkpoint=self.checkpoint)
         self.assertEqual(len(index.topics[0].sections), 1)

@@ -11,7 +11,9 @@ from semantic_chapters.generation import GenerationRequest
 
 RUNTIME = os.environ.get("SEMANTIC_CHAPTERS_LIVE_RUNTIME")
 ROOM = 64  # tokens for the whole small answer: a provider may refuse an answer cut off before its JSON ends
-SCHEMA = {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"], "additionalProperties": False}
+SCHEMA = {
+    "type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"], "additionalProperties": False,
+}
 
 
 def _read(endpoint: Endpoint, payload: dict) -> int:
@@ -35,7 +37,10 @@ class LiveServerTest(unittest.TestCase):
                     request = GenerationRequest(
                         model=endpoint.model, task=task, prompt=prompt, schema=SCHEMA, max_output_tokens=ROOM,
                     )
-                    payload = {**_chat(request, endpoint), **endpoint.sampling, **endpoint.request_options, "max_tokens": ROOM}
+                    payload = {
+                        **_chat(request, endpoint), **endpoint.sampling, **endpoint.request_options,
+                        "max_tokens": ROOM,
+                    }
                     self.assertEqual(runtime.count_input_tokens(request), _read(endpoint, payload))
         for text in ("Fatigue", "The sample withstood forty cycles.\n" * 20):
             with self.subTest(embedding=len(text)):
