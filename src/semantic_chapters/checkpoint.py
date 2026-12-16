@@ -1,4 +1,4 @@
-"""Store verified topic build stages and resume only an identical build."""
+"""Store verified topic build stages, and resume a build whose stages would come out the same."""
 
 import hashlib
 import json
@@ -35,19 +35,43 @@ class Checkpoint:
         return value
 
 
+def _digest(value) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def _parts(manifest: dict) -> dict[str, str]:
+    """A digest for each part of the manifest, and for each entry of a part that is a mapping: a checkpoint of another
+    build can then name the setting, prompt or model that differs. The part `format` says what the stages hold."""
+    parts = {}
+    for name, value in manifest.items():
+        entries = {f"{name}.{key}": item for key, item in value.items()} if isinstance(value, dict) else {name: value}
+        parts.update({part: _digest(item) for part, item in entries.items()})
+    return parts
+
+
 @contextmanager
 def open_checkpoint(path: Path, manifest: dict) -> Iterator[Checkpoint]:
     path = path.resolve()
-    fingerprint = hashlib.sha256(
-        json.dumps(manifest, sort_keys=True, ensure_ascii=False).encode("utf-8")
-    ).hexdigest()
+    parts = _parts(manifest)
     with FileLock(f"{path}.lock", timeout=0), closing(sqlite3.connect(path, timeout=0)) as database:
         with database:
             database.execute("CREATE TABLE IF NOT EXISTS metadata (fingerprint TEXT NOT NULL)")
+            database.execute("CREATE TABLE IF NOT EXISTS parts (name TEXT PRIMARY KEY, digest TEXT NOT NULL)")
             database.execute("CREATE TABLE IF NOT EXISTS stages (key TEXT PRIMARY KEY, payload TEXT NOT NULL)")
             existing = database.execute("SELECT fingerprint FROM metadata").fetchone()
+            saved = dict(database.execute("SELECT name, digest FROM parts"))
             if existing is None:
-                database.execute("INSERT INTO metadata VALUES (?)", (fingerprint,))
-            elif existing[0] != fingerprint:
-                raise ValueError("checkpoint belongs to a different build; choose a different checkpoint path")
+                database.execute("INSERT INTO metadata VALUES (?)", (_digest(parts),))
+                database.executemany("INSERT INTO parts VALUES (?, ?)", parts.items())
+            elif not saved or saved.get("format") != parts.get("format"):  # before 0.5.2 a checkpoint held no parts
+                raise ValueError(
+                    "checkpoint was written by another version of semantic-chapters: finish its build with that"
+                    " version, or choose a different checkpoint path"
+                )
+            elif saved != parts:
+                differing = sorted(name for name in saved.keys() | parts.keys() if saved.get(name) != parts.get(name))
+                raise ValueError(
+                    f"checkpoint belongs to a different build ({', '.join(differing)}); choose a different checkpoint"
+                    " path"
+                )
         yield Checkpoint(database)

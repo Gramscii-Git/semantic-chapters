@@ -22,7 +22,9 @@ from pydantic import (
 from .generation import GenerationRequest, ModelOutputError, Runtime
 from .index import Record, Text
 
-TRANSIENT = frozenset({408, 425, 429, 502, 503, 504})  # busy or unreachable: a later attempt may not get them
+# busy or unreachable: a later attempt may not get them. Not 500: a provider such as Regolo answers it to refuse an
+# answer that does not fit the schema, and asking again would pay for the same answer
+TRANSIENT = frozenset({408, 425, 429, 502, 503, 504})
 FIXED = frozenset({  # what each chat request sets itself
     "model", "messages", "response_format", "add_generation_prompt", "chat_template_kwargs", "max_tokens", "stream",
 })
@@ -177,7 +179,12 @@ def http_runtime(
 
     def embed(texts: list[str]) -> list[list[float]]:
         endpoint = config.embeddings
-        reply = _call(str(endpoint.url), {**endpoint.request_options, "model": endpoint.model, "input": texts}, endpoint)
+        if embedding_context_window is None:  # nothing compared these texts with a window: the server's limit holds
+            for text in texts:
+                if embedding_tokens(text) > (limit := checked_window(endpoint, None)):
+                    raise EndpointError(f"{endpoint.model}: embedding input exceeds server limit {limit}")
+        payload = {**endpoint.request_options, "model": endpoint.model, "input": texts}
+        reply = _call(str(endpoint.url), payload, endpoint)
         try:
             entries = sorted(reply["data"], key=lambda item: item["index"])
             if [entry["index"] for entry in entries] != list(range(len(texts))):
@@ -192,10 +199,8 @@ def http_runtime(
             count = llama_count(endpoint, text, add_special=True)
         else:
             count = vllm_count(endpoint, {"model": endpoint.model, "prompt": text, "add_special_tokens": True})
-        limit = checked_window(endpoint, embedding_context_window)
-        if count > limit:
-            raise EndpointError(f"{endpoint.model}: embedding input exceeds server limit {limit}")
-        return count
+        checked_window(endpoint, embedding_context_window)
+        return count  # even past the server's limit: a build compares it with its window and cuts the text
 
     def llama_count(endpoint: Endpoint, text: str, *, add_special: bool) -> int:
         reply = _call(str(endpoint.tokenize_url), {"content": text, "add_special": add_special}, endpoint)

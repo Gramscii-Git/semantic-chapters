@@ -6,17 +6,25 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
+from typing import ClassVar
 
-from semantic_chapters import TopicIndex
+from semantic_chapters import TopicIndex, build_index
+from semantic_chapters.__main__ import BuildInput
+from semantic_chapters.endpoints import RuntimeSettings, http_runtime
+
+PROJECT = Path(__file__).resolve().parents[1]
 
 
 class ModelServer(BaseHTTPRequestHandler):
+    embedded: ClassVar[list[str]] = []  # every text sent for a vector
+
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        if self.path == "/tokenize":
+        if self.path in ("/tokenize", "/tokenize/short"):  # the second is of a model that reads six tokens
             text = request["messages"][0]["content"] if "messages" in request else request["prompt"]
-            response = {"count": len(text.split()), "max_model_len": 1024}
+            response = {"count": len(text.split()), "max_model_len": 1024 if self.path == "/tokenize" else 6}
         elif self.path == "/v1/embeddings":
+            self.embedded.extend(request["input"])
             response = {"data": [
                 {"index": i, "embedding": [1, 0]} for i in reversed(range(len(request["input"])))
             ]}
@@ -50,23 +58,32 @@ class ModelServer(BaseHTTPRequestHandler):
 
 class CommandTest(unittest.TestCase):
     def test_build_and_search_installed_cli_against_http_contract(self):
+        self.served(self.exercise_cli)
+
+    def test_a_summary_longer_than_the_embedding_server_reads_is_embedded_in_pieces(self):
+        self.served(self.exercise_pieces)
+
+    def test_a_build_from_python_without_an_embedding_window_embeds_a_long_summary_in_pieces(self):
+        self.served(self.exercise_pieces_from_python)
+
+    def served(self, exercise):
         with tempfile.TemporaryDirectory() as temporary, ThreadingHTTPServer(("127.0.0.1", 0), ModelServer) as server:
             worker = Thread(target=server.serve_forever)
             worker.start()
             try:
-                self.exercise_cli(Path(temporary), server.server_port)
+                exercise(Path(temporary), server.server_port)
             finally:
                 server.shutdown()
                 worker.join()
 
-    def exercise_cli(self, directory: Path, port: int):
+    def inputs(self, directory: Path, port: int, *, tokenize="/tokenize", embedding_context_window=1024):
         base = f"http://127.0.0.1:{port}"
         chat = {"url": base + "/v1/chat/completions", "tokenize_url": base + "/tokenize"}
         runtime = directory / "runtime.json"
         runtime.write_text(json.dumps({
             "generation": {"model": "writer", **chat},
             "verification": {"model": "verifier", "sampling": {"temperature": 0}, **chat},
-            "embeddings": {"model": "embedder", "url": base + "/v1/embeddings", "tokenize_url": base + "/tokenize"},
+            "embeddings": {"model": "embedder", "url": base + "/v1/embeddings", "tokenize_url": base + tokenize},
         }), encoding="utf-8")
         data = directory / "data.json"
         data.write_text(json.dumps({
@@ -74,9 +91,40 @@ class CommandTest(unittest.TestCase):
                          "output_language": "English", "document_category": "test report"},
             "settings": {"max_topics": 4, "keyword_limit": 3, "chunks_per_keyword": 2,
                          "max_attempts": 2, "context_window": 1024, "max_output_tokens": 128,
-                         "embedding_context_window": 1024},
+                         "embedding_context_window": embedding_context_window},
             "passages": [{"chunk_id": " row ", "text": "The sample completed the test.", "embedding": [1, 0]}],
         }), encoding="utf-8")
+        return runtime, data
+
+    def exercise_pieces(self, directory: Path, port: int):
+        runtime, data = self.inputs(directory, port, tokenize="/tokenize/short", embedding_context_window=6)
+        ModelServer.embedded.clear()
+        result = self.command(
+            "build", data, "--runtime", runtime, "--checkpoint", directory / "build.sqlite",
+            "--output", directory / "topics.json",
+        )
+        self.assertEqual(result["unverified_sections"], 0)
+        # title, claim and keyword hold eight words: two pieces of whole lines, then the keyword on its own
+        self.assertEqual(
+            ModelServer.embedded, ["Fatigue testing", "The sample completed the test.\nfatigue", "fatigue"],
+        )
+
+    def exercise_pieces_from_python(self, directory: Path, port: int):
+        runtime, data = self.inputs(directory, port, tokenize="/tokenize/short", embedding_context_window=6)
+        request = BuildInput.model_validate_json(data.read_bytes())
+        ModelServer.embedded.clear()
+        index = build_index(
+            request.passages, document=request.document, settings=request.settings,
+            runtime=http_runtime(RuntimeSettings.model_validate_json(runtime.read_bytes())),
+            checkpoint=directory / "build.sqlite",
+        )
+        self.assertIsNotNone(index.topics[0].sections[0].summary)
+        self.assertEqual(
+            ModelServer.embedded, ["Fatigue testing", "The sample completed the test.\nfatigue", "fatigue"],
+        )
+
+    def exercise_cli(self, directory: Path, port: int):
+        runtime, data = self.inputs(directory, port)
         output = directory / "topics.json"
         checkpoint = directory / "build.sqlite"
         result = self.command(
@@ -94,6 +142,66 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(result["topic"]["chunk_ids"], [" row "])
         self.assertEqual(result["topic"]["summary"], "The sample completed the test.")
         self.assertNotIn("embedding", result["topic"]["sections"][0])
+
+    def test_errors_name_their_cause_before_any_model_is_called(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            closed = {"url": "http://127.0.0.1:9/v1", "tokenize_url": "http://127.0.0.1:9/tokenize", "retries": 0}
+            runtime = directory / "runtime.json"
+            runtime.write_text(json.dumps({
+                name: {"model": name, **closed} for name in ("generation", "verification", "embeddings")
+            }), encoding="utf-8")
+            build = PROJECT / "examples" / "build.json"
+            lone = directory / "lone.json"
+            lone.write_text('{"passages": [{"chunk_id": "a", "embedding": [1, 0]}]}', encoding="utf-8")
+            self.assertIn("max_topics", self.failure("group", lone))
+            self.assertIn("semantic-chapters: ", self.failure("group", lone))
+            lone.write_text('{"max_topics": 2, "passages": [{"chunk_id": "a"}]}', encoding="utf-8")
+            self.assertIn("passages.0.embedding", self.failure("group", lone))
+            passage = '"passages": [{"chunk_id": "a", "embedding": [1, 0]}]'
+            lone.write_text('{"settings": {}, "max_topics": 2, ' + passage + "}", encoding="utf-8")
+            self.assertIn("settings.max_topics", self.failure("group", lone))  # a build input keeps them in settings
+            lone.write_text('{"settings": null, ' + passage + "}", encoding="utf-8")
+            self.assertRegex(self.failure("group", lone), r"settings\n.*valid dictionary")
+            lone.write_text('{"max_topics": 2}', encoding="utf-8")
+            self.assertRegex(self.failure("group", lone), r"passages\n.*Field required")
+            taken = self.failure("build", build, "--runtime", runtime, "--checkpoint", directory / "c.sqlite",
+                                 "--output", directory)
+            self.assertIn("is a directory", taken)
+            locked = directory / "locked"
+            locked.mkdir(mode=0o500)
+            try:
+                shut = self.failure("build", build, "--runtime", runtime, "--checkpoint", directory / "c.sqlite",
+                                    "--output", locked / "topics.json")
+            finally:
+                locked.chmod(0o700)
+            self.assertIn("is not writable", shut)
+            self.assertFalse((directory / "c.sqlite").exists())
+            missing = self.failure("build", build, "--runtime", runtime, "--checkpoint", directory / "a.sqlite",
+                                   "--output", directory / "absent" / "topics.json")
+            self.assertIn("directory", missing)
+            self.assertFalse((directory / "a.sqlite").exists())
+            (directory / "b.sqlite").write_text("not a database", encoding="utf-8")
+            broken = self.failure("build", build, "--runtime", runtime, "--checkpoint", directory / "b.sqlite",
+                                  "--output", directory / "topics.json")
+            self.assertIn("checkpoint", broken)
+            self.assertIn("not a database", broken)
+
+    def test_group_reads_a_build_input(self):
+        result = subprocess.run(
+            [sys.executable, "-m", "semantic_chapters", "group", str(PROJECT / "examples" / "build.json")],
+            check=True, capture_output=True, text=True,
+        )
+        self.assertEqual(json.loads(result.stdout)["topics"], [
+            ["test-method", "test-results"], ["billing-period", "billing-total"],
+        ])
+
+    def failure(self, *args) -> str:
+        result = subprocess.run(
+            [sys.executable, "-m", "semantic_chapters", *map(str, args)], check=False, capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        return result.stderr
 
     def command(self, *args):
         result = subprocess.run(

@@ -5,6 +5,8 @@ import unittest
 from collections import Counter, defaultdict
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 from semantic_chapters import (
     Document,
@@ -14,6 +16,8 @@ from semantic_chapters import (
     TopicIndex,
     build_index,
 )
+from semantic_chapters.build import _KeywordResponse, _named, _shown
+from semantic_chapters.generation import GenerationRequest, ModelOutputError, checked_output
 
 DOCUMENT = Document(
     document_id=" report ", source_language="Italian", output_language="English",
@@ -117,7 +121,6 @@ class TopicIndexTest(unittest.TestCase):
     def test_fenced_json_is_normalized_and_invalid_keywords_are_retried(self):
         self.provider.overrides["keywords"] = [
             '{"keywords": ["stress test"], "extra": true}',
-            '{"keywords": ["Stress test", "stress test"]}',
             '```json\n{"keywords": ["stress test"]}\n```',
         ]
         index = self.build()
@@ -126,12 +129,160 @@ class TopicIndexTest(unittest.TestCase):
         self.assertEqual(first.schema["properties"]["keywords"]["maxItems"], 2)
         self.assertEqual(index.topics[0].sections[0].keywords[0].text, "stress test")
         self.assertEqual(self.provider.events["summary"], 2)
-        self.assertEqual(self.provider.events["keywords"], 4)
+        self.assertEqual(self.provider.events["keywords"], 3)
 
-    def test_too_many_keywords_are_retried(self):
-        self.provider.overrides["keywords"] = ['{"keywords": ["one", "two", "three"]}']
+    def test_repeated_and_surplus_keywords_are_trimmed_without_another_request(self):
+        self.provider.overrides["keywords"] = ['{"keywords": ["Stress test", "stress test", "fatigue", "cycles"]}']
+        index = self.build()
+        self.assertEqual([keyword.text for keyword in index.topics[0].sections[0].keywords], ["Stress test", "fatigue"])
+        self.assertEqual(self.provider.events["keywords"], 2)  # one request for each topic
+
+    def test_a_stopped_build_resumes_after_its_limits_change(self):
+        self.provider.overrides["keywords"] = [
+            '{"keywords": ["stress test"]}', *(['{"keywords": []}'] * SETTINGS.max_attempts),
+        ]
+        with self.assertRaisesRegex(ValueError, "topic 2, section 1: keywords failed after 3 attempts"):
+            self.build()
+        for change in (
+            {"max_attempts": 5}, {"max_output_tokens": 200}, {"context_window": 2048},
+            {"embedding_context_window": 2048}, {"unverified": "mark"}, {"max_topics": 3},
+        ):
+            with self.subTest(change=change):
+                self.assertEqual(len(self.build(SETTINGS.model_copy(update=change)).topics), 2)
+        self.assertEqual(self.provider.events["summary"], 2)
+        self.assertEqual(self.provider.events["verification"], 2)
+
+    def test_a_resumed_build_keeps_finished_topics_and_repacks_an_unfinished_one_under_its_new_limits(self):
+        long = [item.model_copy(update={"text": item.text + " filler" * 400}) for item in PASSAGES]
+
+        def build(settings):
+            return build_index(
+                long, document=DOCUMENT, settings=settings, runtime=self.provider.runtime(), checkpoint=self.checkpoint,
+            )
+
+        # the window holds one of these passages a section; the second section of topic 2 stops the build
+        self.provider.overrides["keywords"] = [
+            '{"keywords": ["stress test"]}', '{"keywords": ["stress test"]}', '{"keywords": ["VAT"]}',
+            *(['{"keywords": []}'] * SETTINGS.max_attempts),
+        ]
+        with self.assertRaisesRegex(ValueError, "topic 2, section 2: keywords failed after 3 attempts"):
+            build(SETTINGS)
+        self.assertEqual(self.provider.events["summary"], 4)
+        index = build(SETTINGS.model_copy(update={"context_window": 100_000}))
+        self.assertEqual(
+            [[section.chunk_ids for section in topic.sections] for topic in index.topics],
+            [[(" method ",), ("result",)], [("invoice", "vat")]],
+        )
+        self.assertEqual(self.provider.events["summary"], 5)  # only the section packed anew was written again
+
+    def test_a_checkpoint_of_another_build_names_what_differs(self):
         self.build()
-        self.assertIn("requested number", self.provider.requests["keywords"][1].prompt)
+        with self.assertRaisesRegex(ValueError, r"different build \(schemas\.keywords, settings\.keyword_limit\)"):
+            self.build(SETTINGS.model_copy(update={"keyword_limit": 3}))
+        other = DOCUMENT.model_copy(update={"document_category": "invoice"})
+        with self.assertRaisesRegex(ValueError, r"different build \(document\.document_category\)"):
+            build_index(PASSAGES, document=other, settings=SETTINGS, runtime=self.provider.runtime(),
+                        checkpoint=self.checkpoint)
+        changed = (*PASSAGES[:3], PASSAGES[3].model_copy(update={"text": "The invoice excludes VAT."}))
+        with self.assertRaisesRegex(ValueError, r"different build \(passages\)"):
+            build_index(changed, document=DOCUMENT, settings=SETTINGS, runtime=self.provider.runtime(),
+                        checkpoint=self.checkpoint)
+
+    def test_a_checkpoint_of_another_version_is_named(self):
+        with closing(sqlite3.connect(self.checkpoint)) as database, database:
+            database.execute("CREATE TABLE metadata (fingerprint TEXT NOT NULL)")
+            database.execute("CREATE TABLE stages (key TEXT PRIMARY KEY, payload TEXT NOT NULL)")
+            database.execute("INSERT INTO metadata VALUES ('0')")
+        with self.assertRaisesRegex(ValueError, "written by another version"):  # 0.5.1 and earlier saved no parts
+            self.build()
+        self.checkpoint = self.checkpoint.with_name("later.sqlite")
+        self.build()
+        with mock.patch("semantic_chapters.build.STAGE_FORMAT", 3), self.assertRaisesRegex(
+            ValueError, "written by another version",
+        ):
+            self.build()
+
+    def test_a_summary_longer_than_the_embedder_reads_is_embedded_in_pieces(self):
+        sentences = [f"Sentence number {i} states that the sample withstood {i} cycles." for i in range(40)]
+        passages = (Passage(chunk_id="long", text=" ".join(sentences), embedding=(1, 0, 0)),)
+        self.provider.overrides["summary"] = [json.dumps({"title": "Endurance protocol", "claims": [
+            {"text": sentence, "evidence": [{"chunk_id": "long", "quote": sentence}]} for sentence in sentences
+        ]})]
+        settings = SETTINGS.model_copy(update={"context_window": 100_000, "max_output_tokens": 4096})  # 1024 characters
+        index = build_index(passages, document=DOCUMENT, settings=settings, runtime=self.provider.runtime(),
+                            checkpoint=self.checkpoint)
+        pieces = self.provider.embedding_inputs[:-1]  # the keyword is the last input
+        self.assertGreater(len(pieces), 1)
+        self.assertTrue(all(len(piece) <= 1024 for piece in pieces))
+        self.assertEqual("\n".join(pieces), "\n".join(["Endurance protocol", *sentences, "stress test"]))
+        vector = index.topics[0].sections[0].embedding
+        self.assertAlmostEqual(sum(component * component for component in vector), 1)
+
+    def test_a_line_longer_than_the_embedder_reads_is_cut_at_its_spaces(self):
+        text = " ".join(f"word{i}" for i in range(400))
+        passages = (Passage(chunk_id="long", text=text, embedding=(1, 0, 0)),)
+        self.provider.overrides["summary"] = [json.dumps({"title": "Endurance protocol", "claims": [
+            {"text": text, "evidence": [{"chunk_id": "long", "quote": text}]},
+        ]})]
+        settings = SETTINGS.model_copy(update={"context_window": 100_000, "max_output_tokens": 4096})
+        build_index(passages, document=DOCUMENT, settings=settings, runtime=self.provider.runtime(),
+                    checkpoint=self.checkpoint)
+        pieces = self.provider.embedding_inputs[:-1]
+        self.assertTrue(all(len(piece) <= 1024 for piece in pieces))
+        self.assertEqual(" ".join(" ".join(pieces).split()), "Endurance protocol " + text + " stress test")
+
+    def test_a_line_without_spaces_longer_than_the_embedder_reads_is_cut_inside(self):
+        text = "\u6837\u54c1\u7ecf\u53d7\u4e86\u56db\u5341\u6b21\u5faa\u73af" * 250  # 2500 characters, no space
+        passages = (Passage(chunk_id="long", text=text, embedding=(1, 0, 0)),)
+        self.provider.overrides["summary"] = [json.dumps({"title": "Endurance protocol", "claims": [
+            {"text": text, "evidence": [{"chunk_id": "long", "quote": text}]},
+        ]})]
+        settings = SETTINGS.model_copy(update={"context_window": 100_000, "max_output_tokens": 4096})
+        build_index(passages, document=DOCUMENT, settings=settings, runtime=self.provider.runtime(),
+                    checkpoint=self.checkpoint)
+        pieces = self.provider.embedding_inputs[:-1]
+        self.assertTrue(all(len(piece) <= 1024 for piece in pieces))
+        self.assertEqual(len(pieces), 4)  # the title, two full cuts, and the line's end with the keyword
+        self.assertEqual("".join(pieces).replace("\n", ""), "Endurance protocol" + text + "stress test")
+
+    def test_a_feedback_too_long_for_the_context_is_shortened_until_the_request_fits(self):
+        prompts = []
+
+        def request_for(feedback):
+            prompts.append(f"Summarize the passages. {feedback}".strip())
+            return GenerationRequest(" writer ", "keywords", prompts[-1], {}, max_output_tokens=10)
+
+        def check(answer):
+            if len(prompts) == 1:
+                raise ModelOutputError("the answer " + "names a claim " * 30 + "end")
+
+        settings = SETTINGS.model_copy(update={"context_window": 30, "max_output_tokens": 10})
+        self.assertTrue(checked_output(self.provider.runtime(), settings, request_for, _KeywordResponse, check))
+        self.assertLessEqual(len(prompts[-1].split()) + 10, 30)
+        self.assertTrue(prompts[-1].startswith("Summarize the passages. the answer names a claim"))
+        self.assertTrue(prompts[-1].endswith("..."))
+
+    def test_the_feedback_names_the_rejected_title_and_the_claims_of_every_verification_batch(self):
+        rows = [f"Row {i} of the table reports that batch {i} passed the endurance trial." for i in range(8)]
+        passages = (Passage(chunk_id="t", text=" ".join(rows), embedding=(1, 0, 0)),)
+        self.provider.overrides["summary"] = [json.dumps({"title": "Endurance protocol", "claims": [
+            {"text": f"Batch {i} passed.", "evidence": [{"chunk_id": "t", "quote": row}]} for i, row in enumerate(rows)
+        ]})]
+        self.provider.overrides["verification"] = [
+            '{"title_supported": false, "unsupported_claims": []}',
+            '{"title_supported": true, "unsupported_claims": [1]}',
+        ]
+        settings = SETTINGS.model_copy(update={"context_window": 330, "max_output_tokens": 60})
+        build_index(passages, document=DOCUMENT, settings=settings, runtime=self.provider.runtime(),
+                    checkpoint=self.checkpoint)
+        first, second = self.provider.requests["verification"][:2]
+        self.assertIn("Batch 3 passed.", first.prompt)
+        self.assertNotIn("Batch 4 passed.", first.prompt)
+        self.assertIn("Batch 4 passed.", second.prompt)
+        self.assertIn(
+            'verification rejected the title "Endurance protocol" and claim 5 ("Batch 4 passed.") as unsupported by its'
+            " evidence", self.provider.requests["summary"][1].prompt,
+        )
 
     def test_exact_quote_and_verifier_rejection_require_regeneration(self):
         self.provider.overrides["summary"] = [json.dumps({
@@ -148,7 +299,7 @@ class TopicIndexTest(unittest.TestCase):
 
     def test_checkpoint_retains_finished_topics_and_verified_stages(self):
         self.provider.overrides["keywords"] = [
-            '{"keywords": ["stress test"]}', *(['{"keywords": ["VAT", "vat"]}'] * SETTINGS.max_attempts),
+            '{"keywords": ["stress test"]}', *(['{"keywords": []}'] * SETTINGS.max_attempts),
         ]
         with self.assertRaisesRegex(ValueError, "topic 2, section 1"):
             self.build()
@@ -164,7 +315,10 @@ class TopicIndexTest(unittest.TestCase):
 
     def test_long_topics_use_bounded_sections(self):
         passages = tuple(
-            Passage(chunk_id=str(i), text="The sample completed the test. " + ("source " * 25) + str(i), embedding=(1, 0, 0))
+            Passage(
+                chunk_id=str(i), embedding=(1, 0, 0),
+                text="The sample completed the test. " + ("source " * 25) + str(i),
+            )
             for i in range(5)
         )
         settings = SETTINGS.model_copy(update={"context_window": 240, "max_output_tokens": 45})
@@ -194,8 +348,9 @@ class TopicIndexTest(unittest.TestCase):
     def test_quotes_match_across_line_breaks_and_typographic_variants(self):
         passages = (Passage(
             chunk_id="pdf", embedding=(1, 0, 0),
-            text="The sample\nwithstood \u201cforty\u201d cy\u00adcles at 20 \u2103 under cognitive\u00adonly\nsupport, as identi-\nfied"
-                 " in 2000\u20132025 against COVID-\n19, with a change of \u22125% in strength and -3% in mass, - 2% in size.",
+            text="The sample\nwithstood \u201cforty\u201d cy\u00adcles at 20 \u2103 under cognitive\u00adonly\nsupport,"
+                 " as identi-\nfied in 2000\u20132025 against COVID-\n19, with a change of \u22125% in strength"
+                 " and -3% in mass, - 2% in size.",
         ),)
         claims = [
             ('The sample withstood "forty" cycles at 20 \u00b0C under cognitive-only support, as identified', True),
@@ -226,8 +381,22 @@ class TopicIndexTest(unittest.TestCase):
             {"text": "Nothing.", "evidence": [{"chunk_id": "result", "quote": "\u2014 \u2013"}]},
         ]})]
         self.build()
-        self.assertIn("claims 1, 3, 4, 5 require verbatim quotes from their cited source chunks",
-                      self.provider.requests["summary"][1].prompt)
+        self.assertIn(
+            'claims 1 ("Fifty cycles."), 3 ("No method."), 4 ("Elsewhere."), 5 ("Nothing.") require verbatim quotes'
+            " from their cited source chunks", self.provider.requests["summary"][1].prompt,
+        )
+
+    def test_a_feedback_names_five_claims_at_most_and_shows_the_start_of_a_long_text(self):
+        claims = [SimpleNamespace(text=f"Claim {number}.") for number in range(1, 8)]
+        self.assertEqual(
+            _named([1, 2, 2, 3, 4, 5, 6, 7], claims),
+            ('claims 1 ("Claim 1."), 2 ("Claim 2."), 3 ("Claim 3."), 4 ("Claim 4."), 5 ("Claim 5.") and 2 more', True),
+        )
+        self.assertEqual(_named([2, 2], claims), ('claim 2 ("Claim 2.")', False))
+        long = "The sample withstood forty cycles " * 5
+        shown = _shown(long)
+        self.assertEqual(shown, json.dumps(long[:120].rstrip() + "..."))
+        self.assertEqual(_shown("Short."), '"Short."')
 
     def test_short_quotes_are_refused_unless_they_are_the_whole_chunk(self):
         self.provider.overrides["summary"] = [json.dumps({"title": "Endurance protocol", "claims": [{
@@ -251,7 +420,9 @@ class TopicIndexTest(unittest.TestCase):
         self.assertIsNone(index.topics[0].title)
         self.assertIsNone(marked.summary)
         self.assertEqual(marked.keywords, ())
-        self.assertIn("summary failed after 3 attempts: claim 1 requires a verbatim quote", marked.unverified)
+        self.assertIn(
+            'summary failed after 3 attempts: claim 1 ("Fifty cycles.") requires a verbatim quote', marked.unverified,
+        )
         self.assertEqual(index.topics[1].title, "Invoice aggregate")
         saved = TopicIndex.model_validate_json(index.model_dump_json())
         found = saved.search_summaries((1, 0, .3), embedding_model="encoder", limit=1, min_score=.5)
@@ -280,7 +451,9 @@ class TopicIndexTest(unittest.TestCase):
             Passage(chunk_id=str(i), text=f"The sample completed test number {i}.", embedding=(1, 0, 0))
             for i in range(200)
         )
-        settings = SETTINGS.model_copy(update={"max_topics": 1, "context_window": 100_000, "embedding_context_window": 100_000})
+        settings = SETTINGS.model_copy(
+            update={"max_topics": 1, "context_window": 100_000, "embedding_context_window": 100_000},
+        )
         index = build_index(passages, document=DOCUMENT, settings=settings, runtime=self.provider.runtime(),
                             checkpoint=self.checkpoint)
         self.assertEqual(len(index.topics[0].sections), 1)

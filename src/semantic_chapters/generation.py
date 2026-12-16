@@ -73,7 +73,12 @@ def checked_output(
 ) -> T:
     feedback = ""
     for attempt in range(1, settings.max_attempts + 1):
-        request = request_for(feedback)
+        request, shown = request_for(feedback), feedback
+        # sections are packed for a request without feedback: a feedback the context cannot hold is shortened, and
+        # dropped at last, rather than stopping the build
+        while shown and not fits(runtime, request, settings.context_window):
+            shown = _shorter(shown)
+            request = request_for(shown)
         if not fits(runtime, request, settings.context_window):
             raise InputBudgetError(f"{request.task} exceeds the configured model context")
         try:
@@ -92,6 +97,12 @@ def checked_output(
         else:
             return result
     raise RuntimeError("max_attempts must be positive")
+
+
+def _shorter(feedback: str) -> str:
+    """The first half of a feedback, marked as cut, or nothing once too little would be left to name a problem."""
+    kept = feedback.removesuffix("...")[:len(feedback) // 2].rstrip()
+    return f"{kept}..." if len(kept) >= 20 else ""
 
 
 def _validation_feedback(error: ValidationError | ModelOutputError) -> str:

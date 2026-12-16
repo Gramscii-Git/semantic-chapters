@@ -6,7 +6,6 @@ import re
 import unicodedata
 from collections.abc import Callable, Iterator, Sequence
 from functools import partial
-from importlib.metadata import version
 from pathlib import Path
 from typing import Annotated
 
@@ -43,6 +42,11 @@ from .index import (
 _HYPHENATION = re.compile(r"-[^\S\n]*\n\s*(?=(\d)?)")  # a hyphen that ends a line, and the digit after it if any
 _SET_APART = re.compile(r"-\s+(?=\d)")  # a minus sign or a range's dash with spaces before its digit
 _WORD_HYPHEN = re.compile(r"-(?!\d)")  # a hyphen or dash, unless it is a minus sign or joins a digit
+STAGE_FORMAT = 2  # what a saved stage holds: raise it when a stage of this version could mislead another
+# the settings a saved stage depends on; the others say how hard to try, how to pack and what to do on failure, and may
+# change between the runs of one checkpoint
+STAGE_SETTINGS = frozenset({"keyword_limit", "chunks_per_keyword", "min_quote_length"})
+NAMED_CLAIMS, NAMED_LENGTH = 5, 120  # how many failed claims a feedback names, and the characters it shows of each
 
 
 class _KeywordResponse(Record):
@@ -74,12 +78,31 @@ def _comparable(text: str) -> str:
     return " ".join(_WORD_HYPHEN.sub("", _SET_APART.sub("-", joined)).split())
 
 
-def _numbered(numbers: list[int], one: str, many: str) -> str:
-    """One problem of the named claims, each named once: `one` speaks of a single claim, `many` of several."""
+def _shown(text: str) -> str:
+    return json.dumps(text if len(text) <= NAMED_LENGTH else text[:NAMED_LENGTH].rstrip() + "...", ensure_ascii=False)
+
+
+def _named(numbers: list[int], claims: Sequence[Claim]) -> tuple[str, bool]:
+    """The claims of these numbers, each once with the start of its text, and whether they are several: the answer
+    they belong to is not in the next request, so a number alone would name nothing."""
     unique = list(dict.fromkeys(numbers))
-    if len(unique) == 1:
-        return f"claim {unique[0]} {one}"
-    return f"claims {', '.join(map(str, unique))} {many}"
+    names = [f"{number} ({_shown(claims[number - 1].text)})" for number in unique[:NAMED_CLAIMS]]
+    more = f" and {len(unique) - NAMED_CLAIMS} more" if len(unique) > NAMED_CLAIMS else ""
+    return f"{'claim' if len(unique) == 1 else 'claims'} {', '.join(names)}{more}", len(unique) > 1
+
+
+def _numbered(numbers: list[int], claims: Sequence[Claim], one: str, many: str) -> str:
+    """One problem of the named claims: `one` speaks of a single claim, `many` of several."""
+    names, several = _named(numbers, claims)
+    return f"{names} {many if several else one}"
+
+
+def _distinct(terms: Sequence[str], limit: int) -> tuple[str, ...]:
+    """The first `limit` terms that differ when case is ignored."""
+    unique: dict[str, str] = {}
+    for term in terms:
+        unique.setdefault(term.casefold(), term)
+    return tuple(unique.values())[:limit]
 
 
 def _longest(items: Sequence, fits: Callable[[Sequence], bool]) -> int:
@@ -145,11 +168,12 @@ def build_index(
     requests = _Requests(document, settings, runtime)
     builder = _IndexBuild(passages, settings, runtime, requests)
     manifest = {
-        "version": version("gramscii-semantic-chapters"),
+        "format": STAGE_FORMAT,
         "document": document.model_dump(),
-        "settings": settings.model_dump(),
+        "settings": settings.model_dump(include=set(STAGE_SETTINGS)),
         "models": requests.models,
         "prompts": requests.prompts,
+        "schemas": requests.schemas,
         "groups": builder.grouping.groups,
         "passages": [item.model_dump() for item in passages],
     }
@@ -251,40 +275,67 @@ class _IndexBuild:
                 keywords=(),
             )
         summary_json = _json({"title": draft.title, "claims": [claim.text for claim in draft.claims]})
-        terms = saved.remember(
+        terms = _distinct(saved.remember(
             f"{key}:keywords", _KeywordResponse,
             lambda: checked_output(
                 self.runtime, self.settings, lambda feedback: self.requests.request(
                     "keywords", feedback, summary_json=summary_json, keyword_limit=self.settings.keyword_limit,
                 ),
-                _KeywordResponse, self.check_keywords,
+                _KeywordResponse,
             ),
-        ).keywords
-        enriched = "\n".join([draft.title, *(claim.text for claim in draft.claims), *terms])
-        inputs = [enriched, *terms]
-        for item in inputs:
-            count = self.runtime.count_embedding_tokens(item)
-            if type(count) is not int or count < 0:
-                raise ValueError("the embedding tokenizer must return a nonnegative integer")
-            if count > self.settings.embedding_context_window:
-                raise InputBudgetError("summary or keyword exceeds the configured embedding context")
-
+        ).keywords, self.settings.keyword_limit)
+        if not all(map(self.embeddable, terms)):
+            raise InputBudgetError("a keyword exceeds the configured embedding context")
+        pieces = self.pieces([draft.title, *(claim.text for claim in draft.claims), *terms])
+        inputs = [*pieces, *terms]
         embedded = unit_vectors(self.runtime.embed(inputs), len(inputs))
         chunk_vectors = np.asarray([self.vectors[item] for item in ids])
         if embedded.shape[1] != chunk_vectors.shape[1]:
             raise ValueError("summary, keyword, and source embeddings must share one dimension")
+        whole = embedded[0] if len(pieces) == 1 else unit_vectors(
+            [np.average(embedded[:len(pieces)], axis=0, weights=[len(piece) for piece in pieces])], 1,
+        )[0]
         keywords = []
-        for term, vector in zip(terms, embedded[1:], strict=True):
+        for term, vector in zip(terms, embedded[len(pieces):], strict=True):
             scores = chunk_vectors @ vector
             top = np.argsort(-scores, kind="stable")[:self.settings.chunks_per_keyword]
             keywords.append(Keyword(text=term, chunk_ids=tuple(ids[index] for index in top)))
-        return Section(summary=draft, embedding=tuple(embedded[0]), chunk_ids=ids, keywords=tuple(keywords))
+        return Section(summary=draft, embedding=tuple(whole), chunk_ids=ids, keywords=tuple(keywords))
 
-    def check_keywords(self, response: _KeywordResponse) -> None:
-        if len(response.keywords) > self.settings.keyword_limit:
-            raise ModelOutputError("return no more than the requested number of keywords")
-        if len({word.casefold() for word in response.keywords}) != len(response.keywords):
-            raise ModelOutputError("return distinct keywords")
+    def embeddable(self, text: str) -> bool:
+        count = self.runtime.count_embedding_tokens(text)
+        if type(count) is not int or count < 0:
+            raise ValueError("the embedding tokenizer must return a nonnegative integer")
+        return count <= self.settings.embedding_context_window
+
+    def pieces(self, lines: list[str]) -> list[str]:
+        """The lines as one text when the embedder can read it, else as runs of whole lines it can read, each the
+        longest that fits; a line too long alone is cut."""
+        if self.embeddable("\n".join(lines)):
+            return ["\n".join(lines)]
+        pieces, rest = [], lines
+        while rest:
+            size = _longest(rest, lambda run: self.embeddable("\n".join(run)))
+            if size:
+                pieces.append("\n".join(rest[:size]))
+                rest = rest[size:]
+            else:
+                start, end = self.cut(rest[0])
+                pieces.append(start)
+                rest = [*([end] if end else []), *rest[1:]]
+        return pieces
+
+    def cut(self, line: str) -> tuple[str, str]:
+        """The longest start of a line that the embedder can read, and the rest: ended at a space when the line has
+        one early enough, else inside a word, as text written without spaces needs."""
+        words = line.split()
+        size = _longest(words, lambda run: self.embeddable(" ".join(run)))
+        if size:
+            return " ".join(words[:size]), " ".join(words[size:])
+        size = _longest(line, self.embeddable)
+        if not size:
+            raise InputBudgetError("the configured embedding context holds no character of the summary")
+        return line[:size], line[size:].strip()
 
     def verify(self, summary: GroundedSummary, ids: tuple[str, ...], passages: str) -> None:
         member_ids, shortest = set(ids), self.settings.min_quote_length
@@ -301,9 +352,10 @@ class _IndexBuild:
                 elif len(quote) < shortest and quote != source:
                     short.append(number)
         problems = [
-            *([_numbered(unquoted, "requires a verbatim quote from its cited source chunk",
+            *([_numbered(unquoted, summary.claims, "requires a verbatim quote from its cited source chunk",
                          "require verbatim quotes from their cited source chunks")] if unquoted else []),
-            *([_numbered(short, f"requires a quote of at least {shortest} characters, or its whole chunk",
+            *([_numbered(short, summary.claims,
+                         f"requires a quote of at least {shortest} characters, or its whole chunk",
                          f"require quotes of at least {shortest} characters, or their whole chunks")] if short else []),
         ]
         if problems:
@@ -313,13 +365,22 @@ class _IndexBuild:
             request = self.verification_request(summary.title, tuple(claims), passages, "")
             return fits(self.runtime, request, self.settings.context_window)
 
-        claims = summary.claims
+        claims, checked, title_supported, unsupported = summary.claims, 0, True, []
         while claims:
             size = _longest(claims, batch_fits)
             if not size:
                 raise ModelOutputError("a claim and its evidence exceed the verification budget; shorten them")
-            self.verify_batch(summary.title, claims[:size], passages)
-            claims = claims[size:]
+            verdict = self.verify_batch(summary.title, claims[:size], passages)
+            title_supported = title_supported and verdict.title_supported
+            unsupported += [checked + index for index in verdict.unsupported_claims]
+            checked, claims = checked + size, claims[size:]
+        rejected = [
+            *([f"the title {_shown(summary.title)}"] if not title_supported else []),
+            *([_numbered(unsupported, summary.claims, "as unsupported by its evidence",
+                         "as unsupported by their evidence")] if unsupported else []),
+        ]
+        if rejected:
+            raise ModelOutputError(f"verification rejected {' and '.join(rejected)}")
 
     def verification_request(
         self, title: str, claims: tuple[Claim, ...], passages: str, feedback: str,
@@ -329,18 +390,14 @@ class _IndexBuild:
             "verification", feedback, summary_json=candidate.model_dump_json(), passages_json=passages,
         )
 
-    def verify_batch(self, title: str, claims: tuple[Claim, ...], passages: str) -> None:
+    def verify_batch(self, title: str, claims: tuple[Claim, ...], passages: str) -> _Verdict:
         def check_indices(verdict: _Verdict) -> None:
             indices = verdict.unsupported_claims
             if len(set(indices)) != len(indices) or any(index > len(claims) for index in indices):
                 raise ModelOutputError("return unique one-based claim indices from the candidate")
 
-        verdict = checked_output(
+        return checked_output(
             self.runtime, self.settings,
             lambda feedback: self.verification_request(title, claims, passages, feedback),
             _Verdict, check_indices,
         )
-        if not verdict.title_supported or verdict.unsupported_claims:
-            raise ModelOutputError(
-                f"verification rejected title_supported={verdict.title_supported}, claims={verdict.unsupported_claims}"
-            )
