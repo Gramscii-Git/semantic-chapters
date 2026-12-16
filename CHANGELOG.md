@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.6.0
+
+A build started with 0.5.2 is finished with 0.5.2: 0.6.0 refuses its checkpoint as written by another version. An
+index built before 0.6.0 is read as it is; `embed-claims` adds its claim vectors without another build.
+
+- `search` prints, for each topic, its score, number, title and chunk IDs and the claims of that topic closest to the
+  question, each with its evidence, instead of every claim and section: the output's shape changes. `--full` shows
+  the sections and summary as before, `--claims` sets how many claims, `--rank claims` scores a topic by its closest
+  claim. The default ranking stays by sections: on the bench ranking by claims finds 24 first topics of 26 instead of
+  20, which a sign test does not separate from chance (p = 0.22).
+- `claims` searches the claims of the whole index; `TopicIndex.search_claims` does the same from Python.
+- Each claim has a vector, stored as base64 of float32 (`claim_embeddings`, true by default); `embed-claims` adds them
+  to an index built without them, calling only the embedding model.
+- `evaluate` measures how well an index finds the passages that answer known questions, by topics, by topics ranked by
+  their closest claim, by claims and, given the build input, passages, and how many first topics each `min_score`
+  keeps; it reads the questions' vectors from a file or embeds them with a runtime.
+- `embed` adds a vector to each passage of an input, so a first build needs no code of one's own; `examples/text.json`
+  is the example input without vectors.
+- The embeddings endpoint takes a `query_prefix` and a `document_prefix`; keywords and queries are embedded as
+  queries. The index records the prefixes, and a runtime that writes texts another way is refused.
+- `bench/italy` publishes the real example's input, index, questions and vectors under CC BY-SA 4.0, outside the
+  package, and the README gives the numbers they produce.
+- The Python example shows how to make a runtime; `embed_claims`, `claim_vectors`, `encode_vector`, `decode_vectors`
+  and `ClaimMatch` are exported.
+
 ## 0.5.2
 
 A build started with 0.5.1 is finished with 0.5.1: 0.5.2 refuses its checkpoint as written by another version.

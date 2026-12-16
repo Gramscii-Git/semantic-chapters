@@ -27,9 +27,11 @@ Topics are cut from a Ward hierarchy over the unit vectors, at the number of top
 
 ## Build and search from the terminal
 
-Prepare a JSON file with the document metadata, settings, chunk IDs, passage text, and embeddings. Use [the sample build input](https://raw.githubusercontent.com/Gramscii-Git/semantic-chapters/main/examples/build.json) for the shape. Configure the generation, verification, and embedding endpoints with [the sample runtime file](https://raw.githubusercontent.com/Gramscii-Git/semantic-chapters/main/examples/runtime.json). The CLI uses OpenAI-compatible chat completions with JSON schema and embeddings, and counts tokens with the server's own tokenizer. Set the model names and endpoints for your deployment. If an endpoint requires authentication, set `token_env` to the name of the environment variable containing its bearer credential.
+Prepare a JSON file with the document metadata, settings, chunk IDs, passage text, and embeddings. Use [the sample build input](https://raw.githubusercontent.com/Gramscii-Git/semantic-chapters/main/examples/build.json) for the shape. Configure the generation, verification, and embedding endpoints with [the sample runtime file](https://raw.githubusercontent.com/Gramscii-Git/semantic-chapters/main/examples/runtime.json). The CLI uses OpenAI-compatible chat completions with JSON schema and embeddings, and counts tokens with the server's own tokenizer. Set the model names and endpoints for your deployment. If an endpoint requires authentication, set `token_env` to the name of the environment variable containing its bearer credential. To compute the passages' embeddings with the configured embedding endpoint, start from [the sample input without vectors](https://raw.githubusercontent.com/Gramscii-Git/semantic-chapters/main/examples/text.json) and run `semantic-chapters embed text.json --runtime runtime.json --output build.json`: each passage gets its vector, the object's other fields stay, and a passage longer than the embedding model reads is named, never cut, since its text is what quotes are checked against. An embedder that stops halfway means running `embed` again.
 
 Each endpoint names its server's `api`: `vllm` (the default) or `llama.cpp`. A vLLM endpoint's `tokenize_url` is its `/tokenize` route. A llama.cpp endpoint's `tokenize_url` is the `/tokenize` of the same `llama-server`; the CLI renders the chat template with that server's `/apply-template` and reads its context from `/props`. Serve a llama.cpp embedding model with `--embeddings` and a physical batch (`-ub`) as large as its context, or a long input is refused.
+
+An embedding model whose card asks for a prefix before each kind of input, as E5 and EmbeddingGemma do, takes them in the embeddings endpoint: `document_prefix` goes before passages embedded with `embed`, before a section's text and before each claim; `query_prefix` before keywords and search queries. A token count reads a text with the longer of the two. The index records the prefixes, and `search`, `claims`, `evaluate` and `embed-claims` refuse a runtime that writes texts another way. Passages embedded outside `embed` must carry the same document prefix: the index cannot tell.
 
 ```json
 {
@@ -50,9 +52,11 @@ semantic-chapters build build.json --runtime runtime.json \
   --checkpoint report.sqlite --output report-topics.json
 semantic-chapters search report-topics.json "Did the sample complete the test?" \
   --runtime runtime.json --limit 3 --min-score 0.4
+semantic-chapters claims report-topics.json "Did the sample complete the test?" \
+  --runtime runtime.json --limit 5 --min-score 0.4
 ```
 
-Use the same embedding space for input passages and search queries. Search ranks vectors that contain the section title, its verified claims, and its keyword text. A keyword retains only its text and nearest source chunk IDs. Its temporary vector is used during indexing to locate those chunks. A summary longer than the embedding model reads is embedded in pieces of whole lines, and its vector is their mean weighted by length. Repeated keywords, and those beyond `keyword_limit`, are dropped without another request.
+Use the same embedding space for input passages and search queries. `search` ranks topics by their closest section vector, which holds the section title, its verified claims, and its keyword text, and prints one line for each topic: its score, number, title and chunk IDs, and the claims of that topic closest to the question (`--claims`, 3 by default), each with its score, section and evidence. `--full` adds the topic's sections and summary; `--rank claims` scores a topic by its closest claim instead. `claims` returns the closest claims of the whole index, one line each, with the topic and section they come from. Each claim has its own vector (`"claim_embeddings": true`, the default), stored as base64 of float32: the real example's index below weighs 1.78 MB with them and 0.37 MB without, about 19 MB for 1,000 passages at 768 dimensions. With `"claim_embeddings": false` the index holds none, and `semantic-chapters embed-claims INDEX --runtime runtime.json --embedding-context-window N --output OUT` adds them later, calling only the embedding model; an index built before 0.6.0 gains them the same way. A keyword retains only its text and nearest source chunk IDs. Its temporary vector is used during indexing to locate those chunks. A summary longer than the embedding model reads is embedded in pieces of whole lines, and its vector is their mean weighted by length. Repeated keywords, and those beyond `keyword_limit`, are dropped without another request.
 
 The pipeline counts input tokens and reserves completion tokens before every generation request. Set the shared context window no higher than the smaller chat model context. Verification batching reserves room for both the candidate and the verdict. A large topic is summarized in multiple source batches. Each batch is the longest run of chunks that fits, found by doubling and then halving its length, so a batch of n chunks takes about 2 log2(n) token counts. A chunk that cannot fit on its own produces an explicit error and should be split before indexing.
 
@@ -60,7 +64,7 @@ The build checks that each cited quote occurs verbatim in its source chunk and s
 
 A section whose summary fails its checks `max_attempts` times stops the build (`"unverified": "stop"`, the default). With `"unverified": "mark"` in the settings the build goes on: that section keeps its chunk IDs, holds no summary or keywords, states why in `unverified`, and is found by the mean of its chunks' embeddings. A topic takes the title of its verified section whose passages point, on average, closest to the topic's own (by cosine, so a section of one passage has no head start); a topic none of whose sections could be verified has no title. The build command reports the number of `unverified_sections`.
 
-Each successful verified summary, keyword extraction, section, and topic is persisted in the checkpoint database. To continue a build, run it again with the same input, model identifiers and checkpoint. Between runs you may change how hard the build tries and how it packs: `max_attempts`, `unverified`, `context_window`, `max_output_tokens` and `embedding_context_window`, and `max_topics`, `min_size` and `max_size` as long as the passages group as before. A finished topic stays as it was built, vectors included; in an unfinished topic a section that holds the same passages at the same place is kept and the others are written again. The passages, the document's fields, the models, the prompts, `keyword_limit`, `chunks_per_keyword` and `min_quote_length` are what a saved stage depends on: the build refuses a checkpoint in which one of them differs and names it, and refuses a checkpoint written by another version of the package. Model responses that violate the schema or grounding checks get up to the configured `max_attempts`. An answer cut off at the output limit, or one that is not complete JSON, is asked again with fewer and shorter items. A provider that checks answers against the schema itself, such as Regolo, refuses a cut-off answer with an error instead: the build stops with the provider's reason, the checkpoint keeps what was verified, and a run with a larger `max_output_tokens` continues from it. A fenced JSON response is accepted when its contents match the schema. Exhausted retries report the failed step. The final index is written atomically after all topics complete.
+Each successful verified summary, keyword extraction, section, and topic is persisted in the checkpoint database. To continue a build, run it again with the same input, model identifiers and checkpoint. Between runs you may change how hard the build tries and how it packs: `max_attempts`, `unverified`, `context_window`, `max_output_tokens` and `embedding_context_window`, and `max_topics`, `min_size` and `max_size` as long as the passages group as before. A finished topic stays as it was built, vectors included; in an unfinished topic a section that holds the same passages at the same place is kept and the others are written again. The passages, the document's fields, the models, the prompts, `keyword_limit`, `chunks_per_keyword`, `min_quote_length` and `claim_embeddings` are what a saved stage depends on: the build refuses a checkpoint in which one of them differs and names it, and refuses a checkpoint written by another version of the package. Model responses that violate the schema or grounding checks get up to the configured `max_attempts`. An answer cut off at the output limit, or one that is not complete JSON, is asked again with fewer and shorter items. A provider that checks answers against the schema itself, such as Regolo, refuses a cut-off answer with an error instead: the build stops with the provider's reason, the checkpoint keeps what was verified, and a run with a larger `max_output_tokens` continues from it. A fenced JSON response is accepted when its contents match the schema. Exhausted retries report the failed step. The final index is written atomically after all topics complete.
 
 ## A real example
 
@@ -96,7 +100,25 @@ A section's summary is its title and a list of claims, 345 in this index, each r
  "evidence": [{"chunk_id": "p000", "quote": "Italy shares land borders with France to the west; Switzerland and Austria to the north; Slovenia to the east; and the two enclaves of Vatican City and San Marino."}]}
 ```
 
-The claims are the index's material, not prose: an application writes its answer from the claims a search returns, with their chunk IDs as sources. The same model on a 38-page meta-analysis verified 18 of its 25 sections on the first run: a section it could not quote verbatim in three attempts keeps its chunk IDs and holds no summary, as described above.
+The claims are the index's material, not prose: an application writes its answer from the claims a search returns, with their chunk IDs as sources. For "Who designed the dome of Florence Cathedral?", `claims` returns first, at 0.83, the claim on Filippo Brunelleschi's dome for the Cathedral of Florence, with its quote of chunk p056. The same model on a 38-page meta-analysis verified 18 of its 25 sections on the first run: a section it could not quote verbatim in three attempts keeps its chunk IDs and holds no summary, as described above.
+
+### How well it finds answers
+
+The index, its input, 26 factual questions with the passages that answer them, and the questions' vectors are in [bench/italy](https://github.com/Gramscii-Git/semantic-chapters/tree/main/bench/italy), under the article's license. `evaluate` measures any index this way, from vectors in a file and without a server:
+
+```sh
+semantic-chapters evaluate bench/italy/topics.json bench/italy/questions.json \
+  --query-embeddings bench/italy/queries.json --passages bench/italy/build.json
+```
+
+| Method | First result right | In the first three | Passages the first result gives to read |
+|---|---|---|---|
+| Topics, as `search` ranks them | 20 of 26 | 26 | 10.5 |
+| Topics, ranked by their closest claim (`--rank claims`) | 24 of 26 | 26 | 10.7 |
+| Claims, then the passages they cite | 24 of 26 | 25 | 1 |
+| Passages, searched directly | 23 of 26 | 26 | 1 |
+
+On this bench the claims find the answer as well as a direct search of the passages, and the topics narrow the document to a theme rather than to an answer. It is one document with questions answered in one place; differences of one or two answers are noise, and thematic questions are not measured. With `--runtime` instead of `--query-embeddings`, `evaluate` embeds the questions itself.
 
 ## Python API
 
@@ -104,7 +126,11 @@ The claims are the index's material, not prose: an application writes its answer
 from pathlib import Path
 
 from semantic_chapters import TopicIndex, build_index
+from semantic_chapters.endpoints import RuntimeSettings, http_runtime
 
+settings_file = RuntimeSettings.model_validate_json(Path("runtime.json").read_bytes())
+runtime = http_runtime(settings_file, context_window=settings.context_window,
+                       embedding_context_window=settings.embedding_context_window)
 index = build_index(
     passages, document=document, settings=settings, runtime=runtime,
     checkpoint=Path("report.sqlite"),
@@ -112,12 +138,14 @@ index = build_index(
 Path("report-topics.json").write_text(index.model_dump_json(), encoding="utf-8")
 
 index = TopicIndex.model_validate_json(Path("report-topics.json").read_bytes())
-query_vector = runtime.embed(["Did the sample complete the test?"])[0]
-for match in index.search_summaries(
-    query_vector, embedding_model=runtime.embedding_model, limit=3, min_score=0.4,
+query_vector = (runtime.embed_queries or runtime.embed)(["Did the sample complete the test?"])[0]
+for match in index.search_claims(
+    query_vector, embedding_model=runtime.embedding_model, limit=5, min_score=0.4,
 ):
-    print(match.topic.title, match.topic.summary, match.topic.chunk_ids)
+    print(match.score, match.claim.text, [evidence.chunk_id for evidence in match.claim.evidence])
 ```
+
+`search_summaries` ranks topics the same way as the `search` command, and `evaluate` takes the questions and their vectors.
 
 The `Runtime` contract accepts generation, embedding and token counting functions. Generation receives the JSON schema and output token allowance in `GenerationRequest`. Input token counting includes the request's model-specific chat template and schema handling. Fetch and cite original passages using the returned chunk IDs.
 
@@ -133,7 +161,7 @@ The built-in search ranks enriched summary embeddings by cosine similarity and r
 
 A host application can also index topic summaries as the first stage of a hybrid search. Apply metadata and access filters, search by meaning and with BM25, fuse the scores, and rerank the summary candidates. A second query variant and a starting fusion weight of 70% vector and 30% BM25 are configurable choices for that host. Expand the selected summaries to their chunk IDs, then retrieve and rank the original passages for the answer and citations.
 
-A compact summary index can narrow the candidate set. LLMs can make mistakes, and embedding-based clustering can put passages in the wrong group. That's why you should test the groups and tune similarity thresholds on real documents. To calibrate the minimum cosine score (`min_score`), use questions with known supporting chunks and compare evidence recall, answer quality and query latency against direct chunk retrieval.
+A compact summary index can narrow the candidate set. LLMs can make mistakes, and embedding-based clustering can put passages in the wrong group. That's why you should test the groups and tune similarity thresholds on real documents. To calibrate the minimum cosine score (`min_score`), use questions with known supporting chunks and compare evidence recall, answer quality and query latency against direct chunk retrieval: `evaluate` takes such questions, compares with the passages when given the build input, and reports how many first topics each `min_score` from 0.3 to 0.7 keeps and how many of them hold the answer.
 
 ## Development
 

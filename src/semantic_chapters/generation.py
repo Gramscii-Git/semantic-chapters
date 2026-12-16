@@ -42,6 +42,8 @@ class Runtime:
     embed: Callable[[list[str]], Sequence[Sequence[float]] | np.ndarray]
     count_input_tokens: Callable[[GenerationRequest], int]
     count_embedding_tokens: Callable[[str], int]
+    embed_queries: Callable[[list[str]], Sequence[Sequence[float]] | np.ndarray] | None = None  # None: as documents
+    embedding_space: str = ""  # how texts are written for the embedder: an index is searched by a runtime of its space
 
 
 def load_prompt(name: str, values: set[str]) -> str:

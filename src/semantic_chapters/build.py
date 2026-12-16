@@ -37,15 +37,17 @@ from .index import (
     Text,
     Topic,
     TopicIndex,
+    encode_vector,
 )
 
 _HYPHENATION = re.compile(r"-[^\S\n]*\n\s*(?=(\d)?)")  # a hyphen that ends a line, and the digit after it if any
 _SET_APART = re.compile(r"-\s+(?=\d)")  # a minus sign or a range's dash with spaces before its digit
 _WORD_HYPHEN = re.compile(r"-(?!\d)")  # a hyphen or dash, unless it is a minus sign or joins a digit
-STAGE_FORMAT = 2  # what a saved stage holds: raise it when a stage of this version could mislead another
+STAGE_FORMAT = 3  # what a saved stage holds: raise it when a stage of this version could mislead another
 # the settings a saved stage depends on; the others say how hard to try, how to pack and what to do on failure, and may
 # change between the runs of one checkpoint
-STAGE_SETTINGS = frozenset({"keyword_limit", "chunks_per_keyword", "min_quote_length"})
+STAGE_SETTINGS = frozenset({"keyword_limit", "chunks_per_keyword", "min_quote_length", "claim_embeddings"})
+EMBED_BATCH = 32  # texts sent to the embedder in one request
 NAMED_CLAIMS, NAMED_LENGTH = 5, 120  # how many failed claims a feedback names, and the characters it shows of each
 
 
@@ -127,6 +129,55 @@ def _longest(items: Sequence, fits: Callable[[Sequence], bool]) -> int:
     return good
 
 
+def _embeddable(runtime: Runtime, window: int, text: str) -> bool:
+    count = runtime.count_embedding_tokens(text)
+    if type(count) is not int or count < 0:
+        raise ValueError("the embedding tokenizer must return a nonnegative integer")
+    return count <= window
+
+
+def _cut(runtime: Runtime, window: int, line: str) -> tuple[str, str]:
+    """The longest start of a line that the embedder can read, and the rest: ended at a space when the line has one
+    early enough, else inside a word, as text written without spaces needs."""
+    fits = partial(_embeddable, runtime, window)
+    words = line.split()
+    size = _longest(words, lambda run: fits(" ".join(run)))
+    if size:
+        return " ".join(words[:size]), " ".join(words[size:])
+    size = _longest(line, fits)
+    if not size:
+        raise InputBudgetError("the configured embedding context holds no character of the summary")
+    return line[:size], line[size:].strip()
+
+
+def claim_vectors(claims: Sequence[Claim], runtime: Runtime, window: int) -> tuple[str, ...]:
+    """Each claim's text as an encoded unit vector, in order; a text the embedder cannot read whole is embedded up to
+    its cut. A claim is searched alone, so it is embedded alone."""
+    texts = [claim.text if _embeddable(runtime, window, claim.text) else _cut(runtime, window, claim.text)[0]
+             for claim in claims]
+    vectors = []
+    for start in range(0, len(texts), EMBED_BATCH):
+        batch = texts[start:start + EMBED_BATCH]
+        vectors.extend(encode_vector(vector) for vector in unit_vectors(runtime.embed(batch), len(batch)))
+    return tuple(vectors)
+
+
+def embed_claims(index: TopicIndex, runtime: Runtime, *, embedding_context_window: int) -> TopicIndex:
+    """The index with a vector for each claim of its verified sections, which an index built before 0.6.0, or with
+    claim_embeddings false, lacks. Only the embedder is called; vectors already there are computed again."""
+    if TypeAdapter(Text).validate_python(runtime.embedding_model) != index.embedding_model:
+        raise ValueError("runtime and index must use the same embedding model")
+    if runtime.embedding_space != index.embedding_space:
+        raise ValueError("runtime and index must write texts for the embedder the same way")
+    payload = index.model_dump()
+    for topic, saved in zip(payload["topics"], index.topics, strict=True):
+        for section, kept in zip(topic["sections"], saved.sections, strict=True):
+            section["claim_embeddings"] = claim_vectors(
+                kept.summary.claims, runtime, embedding_context_window,
+            ) if kept.summary else None
+    return TopicIndex.model_validate(payload)
+
+
 class _Requests:
     def __init__(self, document: Document, settings: IndexSettings, runtime: Runtime):
         self.context = document.model_dump(exclude={"document_id"})
@@ -171,7 +222,7 @@ def build_index(
         "format": STAGE_FORMAT,
         "document": document.model_dump(),
         "settings": settings.model_dump(include=set(STAGE_SETTINGS)),
-        "models": requests.models,
+        "models": {**requests.models, "embedding_space": runtime.embedding_space},
         "prompts": requests.prompts,
         "schemas": requests.schemas,
         "groups": builder.grouping.groups,
@@ -188,7 +239,7 @@ def build_index(
     return TopicIndex(
         document=document, embedding_model=requests.models["embedding_model"],
         generation_model=requests.models["generation_model"], verification_model=requests.models["verification_model"],
-        silhouette=builder.grouping.silhouette, topics=topics,
+        silhouette=builder.grouping.silhouette, topics=topics, embedding_space=runtime.embedding_space,
         reassignments=tuple(
             Reassignment(chunk_id=item, from_topic=before, to_topic=after)
             for item, before, after in builder.grouping.reassignments
@@ -287,8 +338,11 @@ class _IndexBuild:
         if not all(map(self.embeddable, terms)):
             raise InputBudgetError("a keyword exceeds the configured embedding context")
         pieces = self.pieces([draft.title, *(claim.text for claim in draft.claims), *terms])
-        inputs = [*pieces, *terms]
-        embedded = unit_vectors(self.runtime.embed(inputs), len(inputs))
+        # a keyword finds its chunks as a question would, so it is embedded as a query
+        embed_terms = self.runtime.embed_queries or self.runtime.embed
+        embedded = np.vstack([
+            unit_vectors(self.runtime.embed(pieces), len(pieces)), unit_vectors(embed_terms(list(terms)), len(terms)),
+        ])
         chunk_vectors = np.asarray([self.vectors[item] for item in ids])
         if embedded.shape[1] != chunk_vectors.shape[1]:
             raise ValueError("summary, keyword, and source embeddings must share one dimension")
@@ -300,13 +354,15 @@ class _IndexBuild:
             scores = chunk_vectors @ vector
             top = np.argsort(-scores, kind="stable")[:self.settings.chunks_per_keyword]
             keywords.append(Keyword(text=term, chunk_ids=tuple(ids[index] for index in top)))
-        return Section(summary=draft, embedding=tuple(whole), chunk_ids=ids, keywords=tuple(keywords))
+        claims = claim_vectors(
+            draft.claims, self.runtime, self.settings.embedding_context_window,
+        ) if self.settings.claim_embeddings else None
+        return Section(
+            summary=draft, embedding=tuple(whole), chunk_ids=ids, keywords=tuple(keywords), claim_embeddings=claims,
+        )
 
     def embeddable(self, text: str) -> bool:
-        count = self.runtime.count_embedding_tokens(text)
-        if type(count) is not int or count < 0:
-            raise ValueError("the embedding tokenizer must return a nonnegative integer")
-        return count <= self.settings.embedding_context_window
+        return _embeddable(self.runtime, self.settings.embedding_context_window, text)
 
     def pieces(self, lines: list[str]) -> list[str]:
         """The lines as one text when the embedder can read it, else as runs of whole lines it can read, each the
@@ -326,16 +382,7 @@ class _IndexBuild:
         return pieces
 
     def cut(self, line: str) -> tuple[str, str]:
-        """The longest start of a line that the embedder can read, and the rest: ended at a space when the line has
-        one early enough, else inside a word, as text written without spaces needs."""
-        words = line.split()
-        size = _longest(words, lambda run: self.embeddable(" ".join(run)))
-        if size:
-            return " ".join(words[:size]), " ".join(words[size:])
-        size = _longest(line, self.embeddable)
-        if not size:
-            raise InputBudgetError("the configured embedding context holds no character of the summary")
-        return line[:size], line[size:].strip()
+        return _cut(self.runtime, self.settings.embedding_context_window, line)
 
     def verify(self, summary: GroundedSummary, ids: tuple[str, ...], passages: str) -> None:
         member_ids, shortest = set(ids), self.settings.min_quote_length

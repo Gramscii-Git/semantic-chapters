@@ -14,6 +14,7 @@ from pydantic import (
     Field,
     StrictFloat,
     StrictInt,
+    StringConstraints,
     ValidationInfo,
     field_validator,
     model_validator,
@@ -58,14 +59,32 @@ class Endpoint(Record):
         return self
 
 
+Prefix = Annotated[str, StringConstraints(strict=True)]  # kept as written: a prefix often ends with a space
+
+
+class EmbeddingEndpoint(Endpoint):
+    """An embeddings endpoint, with the text its model card asks before each kind of input."""
+
+    query_prefix: Prefix = ""  # before a search query and a keyword
+    document_prefix: Prefix = ""  # before a section's text and each claim
+
+
 class RuntimeSettings(Record):
     generation: Endpoint
     verification: Endpoint
-    embeddings: Endpoint
+    embeddings: EmbeddingEndpoint
 
 
 class EndpointError(ValueError):
     """The configured server did not fulfill its API contract."""
+
+
+class EmbeddingInputTooLong(EndpointError):
+    """A text longer than the embedding server reads, refused before it was sent."""
+
+    def __init__(self, message: str, limit: int):
+        super().__init__(message)
+        self.limit = limit
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -177,13 +196,15 @@ def http_runtime(
         checked_window(endpoint, context_window)
         return count
 
-    def embed(texts: list[str]) -> list[list[float]]:
+    def embed(texts: list[str], prefix: str | None = None) -> list[list[float]]:
         endpoint = config.embeddings
         if embedding_context_window is None:  # nothing compared these texts with a window: the server's limit holds
             for text in texts:
                 if embedding_tokens(text) > (limit := checked_window(endpoint, None)):
-                    raise EndpointError(f"{endpoint.model}: embedding input exceeds server limit {limit}")
-        payload = {**endpoint.request_options, "model": endpoint.model, "input": texts}
+                    message = f"{endpoint.model}: embedding input exceeds server limit {limit}"
+                    raise EmbeddingInputTooLong(message, limit)
+        prefix = endpoint.document_prefix if prefix is None else prefix
+        payload = {**endpoint.request_options, "model": endpoint.model, "input": [prefix + text for text in texts]}
         reply = _call(str(endpoint.url), payload, endpoint)
         try:
             entries = sorted(reply["data"], key=lambda item: item["index"])
@@ -193,8 +214,13 @@ def http_runtime(
         except (KeyError, TypeError, ValueError) as error:
             raise EndpointError(f"{endpoint.model}: invalid embedding response") from error
 
+    def embed_queries(texts: list[str]) -> list[list[float]]:
+        return embed(texts, config.embeddings.query_prefix)
+
     def embedding_tokens(text: str) -> int:
+        """The tokens of the text with the longer of the two prefixes: what either kind of input would take."""
         endpoint = config.embeddings
+        text = max(endpoint.query_prefix, endpoint.document_prefix, key=len) + text
         if endpoint.api == "llama.cpp":
             count = llama_count(endpoint, text, add_special=True)
         else:
@@ -229,8 +255,11 @@ def http_runtime(
             raise EndpointError(f"{endpoint.model}: configured context {configured} exceeds server limit {limit}")
         return limit
 
+    prefixes = config.embeddings.document_prefix, config.embeddings.query_prefix
+    space = json.dumps({"document": prefixes[0], "query": prefixes[1]}, ensure_ascii=False) if any(prefixes) else ""
     return Runtime(config.generation.model, config.verification.model, config.embeddings.model,
-                   generate, embed, input_tokens, embedding_tokens)
+                   generate, lambda texts: embed(texts), input_tokens, embedding_tokens,
+                   embed_queries=embed_queries if any(prefixes) else None, embedding_space=space)
 
 
 def _beside(endpoint: Endpoint, path: str) -> str:

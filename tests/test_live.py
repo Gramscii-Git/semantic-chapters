@@ -44,5 +44,9 @@ class LiveServerTest(unittest.TestCase):
                     self.assertEqual(runtime.count_input_tokens(request), _read(endpoint, payload))
         for text in ("Fatigue", "The sample withstood forty cycles.\n" * 20):
             with self.subTest(embedding=len(text)):
-                payload = {**config.embeddings.request_options, "model": config.embeddings.model, "input": [text]}
+                # counted with the longer prefix, so the text the server reads carries it
+                prefix = max(config.embeddings.query_prefix, config.embeddings.document_prefix, key=len)
+                payload = {
+                    **config.embeddings.request_options, "model": config.embeddings.model, "input": [prefix + text],
+                }
                 self.assertEqual(runtime.count_embedding_tokens(text), _read(config.embeddings, payload))
