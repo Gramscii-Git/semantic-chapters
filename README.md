@@ -27,7 +27,7 @@ Topics are cut from a Ward hierarchy over the unit vectors, at the number of top
 
 ## Build and search from the terminal
 
-Prepare a JSON file with the document metadata, settings, chunk IDs, passage text, and embeddings. Use [the sample build input](https://raw.githubusercontent.com/Gramscii-Git/semantic-chapters/main/examples/build.json) for the shape. Configure the generation, verification, and embedding endpoints with [the sample runtime file](https://raw.githubusercontent.com/Gramscii-Git/semantic-chapters/main/examples/runtime.json). The CLI uses OpenAI-compatible chat completions with JSON schema and embeddings, and counts tokens with the server's own tokenizer. Set the model names and endpoints for your deployment. If an endpoint requires authentication, set `token_env` to the name of the environment variable containing its bearer credential. To compute the passages' embeddings with the configured embedding endpoint, start from [the sample input without vectors](https://raw.githubusercontent.com/Gramscii-Git/semantic-chapters/main/examples/text.json) and run `semantic-chapters embed text.json --runtime runtime.json --output build.json`: each passage gets its vector, its other fields stay, and a passage longer than the embedding model reads is named, never cut, since its text is what quotes are checked against. An embedder that stops halfway means running `embed` again.
+Prepare a JSON file with the document metadata, settings, chunk IDs, passage text, and embeddings. Use [the sample build input](https://raw.githubusercontent.com/Gramscii-Git/semantic-chapters/main/examples/build.json) for the shape. Configure the generation, verification, and embedding endpoints with [the sample runtime file](https://raw.githubusercontent.com/Gramscii-Git/semantic-chapters/main/examples/runtime.json). The CLI uses OpenAI-compatible chat completions with JSON schema and embeddings, and counts tokens with the server's own tokenizer. Set the model names and endpoints for your deployment. If an endpoint requires authentication, set `token_env` to the name of the environment variable containing its bearer credential. To compute the passages' embeddings with the configured embedding endpoint, start from [the sample input without vectors](https://raw.githubusercontent.com/Gramscii-Git/semantic-chapters/main/examples/text.json) and run `semantic-chapters embed text.json --runtime runtime.json --output build.json`: each passage gets its vector, the object's other fields stay, and a passage longer than the embedding model reads is named, never cut, since its text is what quotes are checked against. An embedder that stops halfway means running `embed` again.
 
 Each endpoint names its server's `api`: `vllm` (the default) or `llama.cpp`. A vLLM endpoint's `tokenize_url` is its `/tokenize` route. A llama.cpp endpoint's `tokenize_url` is the `/tokenize` of the same `llama-server`; the CLI renders the chat template with that server's `/apply-template` and reads its context from `/props`. Serve a llama.cpp embedding model with `--embeddings` and a physical batch (`-ub`) as large as its context, or a long input is refused.
 
@@ -104,7 +104,7 @@ The claims are the index's material, not prose: an application writes its answer
 
 ### How well it finds answers
 
-The index, its input, 26 factual questions with the passages that answer them, and the questions' vectors are in [bench/italy](bench/italy), under the article's license. `evaluate` measures any index this way, from vectors in a file and without a server:
+The index, its input, 26 factual questions with the passages that answer them, and the questions' vectors are in [bench/italy](https://github.com/Gramscii-Git/semantic-chapters/tree/main/bench/italy), under the article's license. `evaluate` measures any index this way, from vectors in a file and without a server:
 
 ```sh
 semantic-chapters evaluate bench/italy/topics.json bench/italy/questions.json \
@@ -114,6 +114,7 @@ semantic-chapters evaluate bench/italy/topics.json bench/italy/questions.json \
 | Method | First result right | In the first three | Passages the first result gives to read |
 |---|---|---|---|
 | Topics, as `search` ranks them | 20 of 26 | 26 | 10.5 |
+| Topics, ranked by their closest claim (`--rank claims`) | 24 of 26 | 26 | 10.7 |
 | Claims, then the passages they cite | 24 of 26 | 25 | 1 |
 | Passages, searched directly | 23 of 26 | 26 | 1 |
 

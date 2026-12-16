@@ -28,11 +28,10 @@ def evaluate(
     """Where the answer to each question first appears when the index is searched for it: in its topics, and in the
     passages themselves when they are given, so the index can be compared with searching the passages directly. A
     rank is the position of the first result that holds one of the question's chunks. With claim vectors, the chunks
-    cited by the closest claims are ranked too."""
-    held = {item for topic in index.topics for item in topic.chunk_ids}
-    for number, question in enumerate(questions, start=1):
-        if missing := [item for item in question.chunk_ids if item not in held]:
-            raise ValueError(f"question {number} names chunk IDs the index does not hold: {', '.join(missing)}")
+    cited by the closest claims are ranked too, and so are the topics, by their closest claim."""
+    _check_held(questions, {item for topic in index.topics for item in topic.chunk_ids}, "the index does not hold")
+    if passages is not None:  # passages of another document would leave answers unfindable, in silence
+        _check_held(questions, {item.chunk_id for item in passages}, "the passages do not hold")
     if len(query_embeddings) != len(questions):
         raise ValueError("evaluation needs one query embedding for each question")
     dimension = len(index.topics[0].sections[0].embedding)
@@ -71,6 +70,16 @@ def evaluate(
             ranks.append(_rank([(item,) for item in cited], question.chunk_ids))
         methods["claims"] = _measures(ranks, [1] * len(questions))
 
+        firsts, ranks = [], []
+        for question, query in zip(questions, queries, strict=True):
+            matches = index.search_summaries(
+                tuple(query), embedding_model=index.embedding_model, limit=len(index.topics), min_score=-1,
+                rank="claims",
+            )
+            firsts.append(len(matches[0].topic.chunk_ids))
+            ranks.append(_rank([match.topic.chunk_ids for match in matches], question.chunk_ids))
+        methods["topics_by_claim"] = _measures(ranks, firsts)
+
     return {
         "questions": len(questions),
         "methods": methods,
@@ -84,6 +93,12 @@ def evaluate(
             for score in thresholds
         ],
     }
+
+
+def _check_held(questions: Sequence[Question], held: set[str], where: str) -> None:
+    for number, question in enumerate(questions, start=1):
+        if missing := [item for item in question.chunk_ids if item not in held]:
+            raise ValueError(f"question {number} names chunk IDs {where}: {', '.join(missing)}")
 
 
 def _rank(results: Sequence[Sequence[str]], expected: Sequence[str]) -> int | None:

@@ -23,12 +23,13 @@ semantic-chapters evaluate bench/italy/topics.json bench/italy/questions.json \
 | Method | First result right | In the first three | MRR | Passages the first result gives to read |
 |---|---|---|---|---|
 | Topics, as `search` ranks them | 20 of 26 | 26 | 0.88 | 10.5 |
+| Topics, ranked by their closest claim | 24 of 26 | 26 | 0.96 | 10.7 |
 | Claims, then the passages they cite | 24 of 26 | 25 | 0.94 | 1 |
 | Passages, searched directly | 23 of 26 | 26 | 0.94 | 1 |
 
-Ranking topics by their best claim (`--rank claims`) puts the answer in the first topic 24 times instead of 20: 5
-questions gain and 1 loses, which an exact sign test does not separate from chance (p = 0.22), so `search` keeps
-ranking by sections.
+Ranking topics by their best claim (`--rank claims`, `topics_by_claim` in the output) puts the answer in the first
+topic 24 times instead of 20: 5 questions gain and 1 loses, which an exact sign test does not separate from chance (p
+= 0.22), so `search` keeps ranking by sections.
 
 What this bench cannot tell: it is one document, in English, with questions written for the bench, each
 factual and answered in one place. It does not measure thematic questions ("what does the article say about the

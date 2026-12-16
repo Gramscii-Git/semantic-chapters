@@ -6,17 +6,18 @@ import os
 import sqlite3
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import Annotated
+from typing import Annotated, Any
 
 from filelock import Timeout
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from .build import EMBED_BATCH, build_index, embed_claims
 from .clustering import group_passages, unit_vectors
-from .endpoints import EndpointError, RuntimeSettings, http_runtime
+from .endpoints import EmbeddingInputTooLong, RuntimeSettings, http_runtime
 from .evaluation import Questions, evaluate
 from .generation import Runtime
 from .index import (
+    NO_CLAIM_EMBEDDINGS,
     Document,
     Embedding,
     IndexSettings,
@@ -24,6 +25,7 @@ from .index import (
     Passage,
     Positive,
     Record,
+    SourceText,
     TopicIndex,
 )
 
@@ -60,17 +62,25 @@ class _Passages(BaseModel):
     passages: Annotated[tuple[Passage, ...], Field(min_length=1)]
 
 
-class _Text(BaseModel):
-    """A passage to embed: its other fields stay as they are."""
+class _Text(Record):
+    """A passage to embed, held to what a build input accepts: a vector it already has is replaced."""
 
-    model_config = ConfigDict(hide_input_in_errors=True)
     chunk_id: OpaqueID
-    text: Annotated[str, Field(strict=True, min_length=1)]
+    text: SourceText
+    embedding: Any = None
 
 
 class _Texts(BaseModel):
+    """An input to embed: fields beside its passages stay as they are."""
+
     model_config = ConfigDict(hide_input_in_errors=True)
     passages: Annotated[tuple[_Text, ...], Field(min_length=1)]
+
+    @model_validator(mode="after")
+    def check_unique(self) -> "_Texts":
+        if len({item.chunk_id for item in self.passages}) != len(self.passages):
+            raise ValueError("passage chunk IDs must be unique")
+        return self
 
 
 class _GroupedBuild(BaseModel):
@@ -172,7 +182,11 @@ def _group(path: Path) -> None:
 
 def _check_paths(args, *names: str) -> None:
     """Distinct paths, and an output that can be written: checked before anything is paid for."""
-    if len({getattr(args, name).resolve() for name in names}) != len(names):
+    paths = [getattr(args, name) for name in names]
+    existing = [path for path in paths if path.exists()]
+    if len({path.resolve() for path in paths}) != len(paths) or any(  # samefile: one file under two spellings
+        os.path.samefile(first, second) for place, first in enumerate(existing) for second in existing[place + 1:]
+    ):
         raise ValueError(f"{', '.join(names[:-1])}, and {names[-1]} must use distinct paths")
     output = args.output.resolve()
     if output.is_dir():
@@ -210,6 +224,8 @@ def _search(args) -> None:
     if args.claims < 0:
         raise ValueError("--claims must not be negative")
     index = TopicIndex.model_validate_json(args.index.read_bytes())
+    if args.rank == "claims" and not index.holds_claim_embeddings:
+        raise ValueError(NO_CLAIM_EMBEDDINGS)  # before the question is paid for
     query = _embed_queries(_runtime_for(index, args.runtime), [args.query])[0]
     matches = index.search_summaries(
         query, embedding_model=index.embedding_model, limit=args.limit, min_score=args.min_score, rank=args.rank,
@@ -239,12 +255,14 @@ def _search(args) -> None:
 
 def _claims(args) -> None:
     index = TopicIndex.model_validate_json(args.index.read_bytes())
+    if not index.holds_claim_embeddings:
+        raise ValueError(NO_CLAIM_EMBEDDINGS)  # before the question is paid for
     query = _embed_queries(_runtime_for(index, args.runtime), [args.query])[0]
     for match in index.search_claims(
         query, embedding_model=index.embedding_model, limit=args.limit, min_score=args.min_score,
     ):
         section = index.topics[match.topic - 1].sections[match.section - 1]
-        print(json.dumps({"score": match.score, "topic": match.topic, "title": section.summary.title,
+        print(json.dumps({"score": match.score, "topic": match.topic, "section_title": section.summary.title,
                           "section": match.section, **match.claim.model_dump(mode="json")}, ensure_ascii=False))
 
 
@@ -268,19 +286,24 @@ def _embed(args) -> None:
     if not isinstance(payload, dict):
         raise TypeError("the input must be a JSON object")
     passages = _Texts.model_validate(payload).passages
-    runtime = http_runtime(RuntimeSettings.model_validate_json(args.runtime.read_bytes()))  # the server's limit holds
+    config = RuntimeSettings.model_validate_json(args.runtime.read_bytes())
+    runtime = http_runtime(config)  # without a window: a text past the server's limit is refused before it is sent
+    counts = [runtime.count_embedding_tokens(item.text) for item in passages]
+    longest = max(range(len(passages)), key=counts.__getitem__)
+    try:  # every passage is checked before any is paid for: the longest fits, or names the limit
+        first = runtime.embed([passages[longest].text])
+    except EmbeddingInputTooLong as error:
+        names = ", ".join(repr(item.chunk_id) for item, count in zip(passages, counts, strict=True)
+                          if count > error.limit)
+        raise ValueError(f"{'passage' if ',' not in names else 'passages'} {names}: {error}") from error
+    runtime = http_runtime(config, embedding_context_window=counts[longest])  # counted: no need to count again
     vectors = []
     for start in range(0, len(passages), EMBED_BATCH):
-        batch = passages[start:start + EMBED_BATCH]
-        try:
-            embedded = runtime.embed([item.text for item in batch])
-        except EndpointError:
-            for item in batch:  # name the passage: the limit is checked before a text is sent
-                try:
-                    runtime.embed([item.text])
-                except EndpointError as error:
-                    raise EndpointError(f"passage {item.chunk_id!r}: {error}") from error
-            raise
+        batch = [item.text for item in passages[start:start + EMBED_BATCH]]
+        embedded = [first[0] if start + place == longest else None for place in range(len(batch))]
+        missing = [place for place, vector in enumerate(embedded) if vector is None]
+        for place, vector in zip(missing, runtime.embed([batch[place] for place in missing]), strict=True):
+            embedded[place] = vector
         vectors.extend(unit_vectors(embedded, len(batch)).tolist())
     for item, vector in zip(payload["passages"], vectors, strict=True):
         item["embedding"] = vector

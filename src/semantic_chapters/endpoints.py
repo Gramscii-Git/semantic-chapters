@@ -79,6 +79,14 @@ class EndpointError(ValueError):
     """The configured server did not fulfill its API contract."""
 
 
+class EmbeddingInputTooLong(EndpointError):
+    """A text longer than the embedding server reads, refused before it was sent."""
+
+    def __init__(self, message: str, limit: int):
+        super().__init__(message)
+        self.limit = limit
+
+
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -193,7 +201,8 @@ def http_runtime(
         if embedding_context_window is None:  # nothing compared these texts with a window: the server's limit holds
             for text in texts:
                 if embedding_tokens(text) > (limit := checked_window(endpoint, None)):
-                    raise EndpointError(f"{endpoint.model}: embedding input exceeds server limit {limit}")
+                    message = f"{endpoint.model}: embedding input exceeds server limit {limit}"
+                    raise EmbeddingInputTooLong(message, limit)
         prefix = endpoint.document_prefix if prefix is None else prefix
         payload = {**endpoint.request_options, "model": endpoint.model, "input": [prefix + text for text in texts]}
         reply = _call(str(endpoint.url), payload, endpoint)

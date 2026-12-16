@@ -44,12 +44,17 @@ class EvaluationTest(unittest.TestCase):
         self.assertMeasures(
             result["methods"]["claims"], {"hit@1": .3333, "hit@3": 1.0, "mrr": .6111, "chunks_in_first": 1.0},
         )
+        self.assertMeasures(
+            result["methods"]["topics_by_claim"], {"hit@1": .6667, "hit@3": 1.0, "mrr": .8333, "chunks_in_first": 2.0},
+        )
         self.assertNotIn("passages", evaluate(self.index, QUESTIONS, QUERIES)["methods"])
 
     def test_a_question_whose_answer_the_index_does_not_hold_is_named(self):
         questions = (*QUESTIONS[:1], Question(question="Where?", chunk_ids=("vat", "elsewhere")))
         with self.assertRaisesRegex(ValueError, "question 2 names chunk IDs the index does not hold: elsewhere"):
             evaluate(self.index, questions, QUERIES[:2])
+        with self.assertRaisesRegex(ValueError, "question 2 names chunk IDs the passages do not hold: vat"):
+            evaluate(self.index, QUESTIONS[:2], QUERIES[:2], passages=PASSAGES[:3])
         with self.assertRaisesRegex(ValueError, "one query embedding for each question"):
             evaluate(self.index, QUESTIONS, QUERIES[:2])
         with self.assertRaisesRegex(ValueError, "dimension"):

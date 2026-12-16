@@ -143,6 +143,18 @@ class CommandTest(unittest.TestCase):
                      "--output", directory / "topics.json")
         before = TopicIndex.model_validate_json((directory / "topics.json").read_bytes())
         self.assertIsNone(before.topics[0].sections[0].claim_embeddings)
+        found = self.command("search", directory / "topics.json", "fatigue", "--runtime", runtime, "--limit", 1,
+                             "--min-score", 0)
+        self.assertNotIn("claims", found)
+        ModelServer.embedded.clear()
+        for refused in (
+            self.failure("claims", directory / "topics.json", "fatigue", "--runtime", runtime, "--limit", 1,
+                         "--min-score", 0),
+            self.failure("search", directory / "topics.json", "fatigue", "--runtime", runtime, "--limit", 1,
+                         "--min-score", 0, "--rank", "claims"),
+        ):
+            self.assertIn("this index holds no claim embeddings", refused)
+        self.assertEqual(ModelServer.embedded, [])  # refused before the question is paid for
         result = self.command("embed-claims", directory / "topics.json", "--runtime", runtime,
                               "--embedding-context-window", 1024, "--output", directory / "claims.json")
         self.assertEqual(result, {"output": str(directory / "claims.json"), "sections": 1, "claims": 1, "dimension": 2})
@@ -151,6 +163,10 @@ class CommandTest(unittest.TestCase):
         same = self.failure("embed-claims", directory / "claims.json", "--runtime", runtime,
                             "--embedding-context-window", 1024, "--output", directory / "claims.json")
         self.assertIn("distinct", same)
+        if (directory / "CLAIMS.JSON").exists():  # a file system that ignores case: one file, two spellings
+            same = self.failure("embed-claims", directory / "claims.json", "--runtime", runtime,
+                                "--embedding-context-window", 1024, "--output", directory / "CLAIMS.JSON")
+            self.assertIn("distinct", same)
 
     def exercise_embed(self, directory: Path, port: int):
         runtime, _ = self.inputs(directory, port)
@@ -170,6 +186,29 @@ class CommandTest(unittest.TestCase):
         short, _ = self.inputs(directory, port, tokenize="/tokenize/short")
         refused = self.failure("embed", text, "--runtime", short, "--output", output)
         self.assertIn("passage 'a': embedder: embedding input exceeds server limit 6", refused)
+        payload = json.loads(text.read_text(encoding="utf-8"))
+        payload["passages"].append({"chunk_id": "c", "text": "The invoice also covers May and the whole of June."})
+        text.write_text(json.dumps(payload), encoding="utf-8")
+        ModelServer.embedded.clear()
+        refused = self.failure("embed", text, "--runtime", short, "--output", output)
+        self.assertIn("passages 'a', 'c': embedder: embedding input exceeds server limit 6", refused)
+        self.assertEqual(ModelServer.embedded, [])  # every passage is checked before any is paid for
+        for wrong, cause in (
+            ({"chunk_id": "a", "text": "Text.", "page": 3}, "page"),
+            ({"chunk_id": "a", "text": "   "}, "text"),
+            ({"chunk_id": "b", "text": "Text."}, "unique"),
+        ):
+            payload["passages"] = [{"chunk_id": "b", "text": "Other."}, wrong]
+            text.write_text(json.dumps(payload), encoding="utf-8")
+            self.assertIn(cause, self.failure("embed", text, "--runtime", runtime, "--output", output))
+        closed = json.loads(runtime.read_text(encoding="utf-8"))
+        closed["embeddings"].update(url="http://127.0.0.1:9/v1/embeddings", tokenize_url="http://127.0.0.1:9/tokenize",
+                                    retries=0)
+        (directory / "closed.json").write_text(json.dumps(closed), encoding="utf-8")
+        payload["passages"] = [{"chunk_id": "b", "text": "Other."}]
+        text.write_text(json.dumps(payload), encoding="utf-8")
+        self.assertNotIn("passage", self.failure("embed", text, "--runtime", directory / "closed.json",
+                                                 "--output", output))
 
     def exercise_cli(self, directory: Path, port: int):
         runtime, data = self.inputs(directory, port)
@@ -199,14 +238,26 @@ class CommandTest(unittest.TestCase):
         self.assertNotIn("embedding", result["topic"]["sections"][0])
         self.assertNotIn("claim_embeddings", result["topic"]["sections"][0])
         result = self.command("claims", output, "fatigue", "--runtime", runtime, "--limit", 1, "--min-score", .5)
+        self.assertEqual((result["topic"], result["section"], result["section_title"]), (1, 1, "Fatigue testing"))
+        questions = directory / "questions.json"
+        questions.write_text(json.dumps({"questions": [{"question": "fatigue", "chunk_ids": [" row "]}]}),
+                             encoding="utf-8")
+        measured = self.command("evaluate", output, questions, "--runtime", runtime)
+        self.assertEqual(measured["methods"]["claims"]["hit@1"], 1.0)
+        self.assertEqual(result["evidence"][0]["chunk_id"], " row ")
         prefixed = json.loads(runtime.read_text(encoding="utf-8"))
         prefixed["embeddings"]["query_prefix"] = "query: "
         (directory / "prefixed.json").write_text(json.dumps(prefixed), encoding="utf-8")
-        refused = self.failure("search", output, "fatigue", "--runtime", directory / "prefixed.json", "--limit", 1,
-                               "--min-score", .5)
-        self.assertIn("runtime and index must write texts for the embedder the same way", refused)
-        self.assertEqual((result["topic"], result["section"], result["title"]), (1, 1, "Fatigue testing"))
-        self.assertEqual(result["evidence"][0]["chunk_id"], " row ")
+        for refused in (
+            self.failure("search", output, "fatigue", "--runtime", directory / "prefixed.json", "--limit", 1,
+                         "--min-score", .5),
+            self.failure("claims", output, "fatigue", "--runtime", directory / "prefixed.json", "--limit", 1,
+                         "--min-score", .5),
+            self.failure("evaluate", output, questions, "--runtime", directory / "prefixed.json"),
+            self.failure("embed-claims", output, "--runtime", directory / "prefixed.json",
+                         "--embedding-context-window", 1024, "--output", directory / "again.json"),
+        ):
+            self.assertIn("runtime and index must write texts for the embedder the same way", refused)
 
     def test_errors_name_their_cause_before_any_model_is_called(self):
         with tempfile.TemporaryDirectory() as temporary:

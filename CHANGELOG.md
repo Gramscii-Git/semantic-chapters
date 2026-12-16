@@ -13,16 +13,17 @@ index built before 0.6.0 is read as it is; `embed-claims` adds its claim vectors
 - `claims` searches the claims of the whole index; `TopicIndex.search_claims` does the same from Python.
 - Each claim has a vector, stored as base64 of float32 (`claim_embeddings`, true by default); `embed-claims` adds them
   to an index built without them, calling only the embedding model.
-- `evaluate` measures how well an index finds the passages that answer known questions, by topics, claims and, given
-  the build input, passages, and how many first topics each `min_score` keeps; it reads the questions' vectors from a
-  file or embeds them with a runtime.
+- `evaluate` measures how well an index finds the passages that answer known questions, by topics, by topics ranked by
+  their closest claim, by claims and, given the build input, passages, and how many first topics each `min_score`
+  keeps; it reads the questions' vectors from a file or embeds them with a runtime.
 - `embed` adds a vector to each passage of an input, so a first build needs no code of one's own; `examples/text.json`
   is the example input without vectors.
 - The embeddings endpoint takes a `query_prefix` and a `document_prefix`; keywords and queries are embedded as
   queries. The index records the prefixes, and a runtime that writes texts another way is refused.
 - `bench/italy` publishes the real example's input, index, questions and vectors under CC BY-SA 4.0, outside the
   package, and the README gives the numbers they produce.
-- The Python example shows how to make a runtime.
+- The Python example shows how to make a runtime; `embed_claims`, `claim_vectors`, `encode_vector`, `decode_vectors`
+  and `ClaimMatch` are exported.
 
 ## 0.5.2
 

@@ -33,6 +33,7 @@ def _opaque_id(value: str) -> str:
 
 OpaqueID = Annotated[str, StringConstraints(strict=True), AfterValidator(_opaque_id)]
 ChunkIds = Annotated[tuple[OpaqueID, ...], Field(min_length=1)]
+SourceText = Annotated[str, StringConstraints(strict=True), AfterValidator(_opaque_id)]  # kept exactly as written
 
 
 def encode_vector(vector) -> str:
@@ -69,7 +70,7 @@ class Document(Record):
 
 class Passage(Record):
     chunk_id: OpaqueID
-    text: Annotated[str, StringConstraints(strict=True), AfterValidator(_opaque_id)]
+    text: SourceText
     embedding: Embedding
 
 
