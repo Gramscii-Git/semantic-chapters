@@ -104,7 +104,7 @@ The claims are the index's material, not prose: an application writes its answer
 
 ### How well it finds answers
 
-The index, its input, 26 factual questions with the passages that answer them, and the questions' vectors are in [bench/italy](https://github.com/Gramscii-Git/semantic-chapters/tree/main/bench/italy), under the article's license. `evaluate` measures any index this way, from vectors in a file and without a server:
+The index, its input, 100 factual questions with the passages that answer them, and the questions' vectors are in [bench/italy](https://github.com/Gramscii-Git/semantic-chapters/tree/main/bench/italy), under the article's license. `evaluate` measures any index this way, from vectors in a file and without a server:
 
 ```sh
 semantic-chapters evaluate bench/italy/topics.json bench/italy/questions.json \
@@ -113,12 +113,12 @@ semantic-chapters evaluate bench/italy/topics.json bench/italy/questions.json \
 
 | Method | First result right | In the first three | Passages the first result gives to read |
 |---|---|---|---|
-| Topics, as `search` ranks them | 20 of 26 | 26 | 10.5 |
-| Topics, ranked by their closest claim (`--rank claims`) | 24 of 26 | 26 | 10.7 |
-| Claims, then the passages they cite | 24 of 26 | 25 | 1 |
-| Passages, searched directly | 23 of 26 | 26 | 1 |
+| Topics, as `search` ranks them | 88 of 100 | 99 | 10.5 |
+| Topics, ranked by their closest claim (`--rank claims`) | 97 of 100 | 100 | 10.7 |
+| Claims, then the passages they cite | 92 of 100 | 97 | 1 |
+| Passages, searched directly | 95 of 100 | 100 | 1 |
 
-On this bench the claims find the answer as well as a direct search of the passages, and the topics narrow the document to a theme rather than to an answer. It is one document with questions answered in one place; differences of one or two answers are noise, and thematic questions are not measured. With `--runtime` instead of `--query-embeddings`, `evaluate` embeds the questions itself.
+On this bench ranking topics by their closest claim finds the first topic right more often than ranking them by sections: 10 questions gain and 1 loses, which an exact sign test separates from chance (p = 0.012). The claims and a direct search of the passages are not separated (7 against 4, p = 0.55), and the topics narrow the document to a theme rather than to an answer. It is one document with questions answered in one place, and thematic questions are not measured. With `--runtime` instead of `--query-embeddings`, `evaluate` embeds the questions itself.
 
 ## Python API
 

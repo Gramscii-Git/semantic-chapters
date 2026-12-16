@@ -9,6 +9,8 @@ A build started with 0.6.0 is finished with 0.6.0: its prompts change, and 0.6.1
   summary written again, as before.
 - llama.cpp's HTTP 500 "Compute error" is tried again like a busy status; any other 500 still stops the build, since a
   provider such as Regolo answers 500 to refuse an answer outside the schema.
+- The bench holds 100 questions instead of 26. Ranking topics by their closest claim finds the first topic right 97
+  times instead of 88, 10 questions against 1 (p = 0.012); the README gives the new numbers.
 - The tests and the linter run on every pull request, on Python 3.11 to 3.14 and on 3.11 with the lowest dependencies;
   a release is published only when they pass.
 

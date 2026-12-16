@@ -17,9 +17,9 @@ class BenchTest(unittest.TestCase):
             check=True, capture_output=True, text=True,
         )
         methods = json.loads(result.stdout)["methods"]
-        self.assertEqual(methods["topics"], {"hit@1": .7692, "hit@3": 1.0, "mrr": .8782, "chunks_in_first": 10.5})
-        self.assertEqual(methods["claims"], {"hit@1": .9231, "hit@3": .9615, "mrr": .9438, "chunks_in_first": 1.0})
+        self.assertEqual(methods["topics"], {"hit@1": .88, "hit@3": .99, "mrr": .9358, "chunks_in_first": 10.53})
+        self.assertEqual(methods["claims"], {"hit@1": .92, "hit@3": .97, "mrr": .9482, "chunks_in_first": 1.0})
         self.assertEqual(
-            methods["topics_by_claim"], {"hit@1": .9231, "hit@3": 1.0, "mrr": .9615, "chunks_in_first": 10.6923},
+            methods["topics_by_claim"], {"hit@1": .97, "hit@3": 1.0, "mrr": .985, "chunks_in_first": 10.66},
         )
-        self.assertEqual(methods["passages"], {"hit@1": .8846, "hit@3": 1.0, "mrr": .9359, "chunks_in_first": 1.0})
+        self.assertEqual(methods["passages"], {"hit@1": .95, "hit@3": 1.0, "mrr": .9717, "chunks_in_first": 1.0})
