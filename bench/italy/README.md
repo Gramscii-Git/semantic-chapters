@@ -22,15 +22,15 @@ semantic-chapters evaluate bench/italy/topics.json bench/italy/questions.json \
 
 | Method | First result right | In the first three | MRR | Passages the first result gives to read |
 |---|---|---|---|---|
-| Topics, as `search` ranks them | 88 of 100 | 99 | 0.94 | 10.5 |
-| Topics, ranked by their closest claim | 97 of 100 | 100 | 0.99 | 10.7 |
+| Topics, ranked by their closest section | 88 of 100 | 99 | 0.94 | 10.5 |
+| Topics, ranked by their closest claim, as `search` ranks them | 97 of 100 | 100 | 0.99 | 10.7 |
 | Claims, then the passages they cite | 92 of 100 | 97 | 0.95 | 1 |
 | Passages, searched directly | 95 of 100 | 100 | 0.97 | 1 |
 
-Ranking topics by their best claim (`--rank claims`, `topics_by_claim` in the output) puts the answer in the first
-topic 97 times instead of 88: 10 questions gain and 1 loses, which an exact sign test separates from chance (p =
-0.012). On the first 26 questions alone the gain was 24 against 20, p = 0.22. A direct search of the passages and the
-claims are not separated: 95 against 92, 7 questions against 4, p = 0.55.
+Ranking topics by their best claim (`topics_by_claim` in the output, and how `search` ranks them) puts the answer in
+the first topic 97 times instead of 88: 10 questions gain and 1 loses, which an exact sign test separates from chance
+(p = 0.012). On the first 26 questions alone the gain was 24 against 20, p = 0.22. A direct search of the passages and
+the claims are not separated: 95 against 92, 7 questions against 4, p = 0.55.
 
 What this bench cannot tell: it is one document, in English, with questions written for the bench, each factual and
 answered in one place. It does not measure thematic questions ("what does the article say about the economy?"), where

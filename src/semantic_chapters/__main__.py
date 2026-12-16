@@ -124,8 +124,9 @@ def main() -> None:
         parser_.add_argument("--limit", type=int, required=True)
         parser_.add_argument("--min-score", type=float, required=True)
     search.add_argument("--claims", type=int, default=3, help="claims shown for each topic (default 3)")
-    search.add_argument("--rank", choices=("sections", "claims"), default="sections",
-                        help="score a topic by its best section or by its best claim")
+    search.add_argument("--rank", choices=("sections", "claims"), default="auto",
+                        help="score a topic by its best claim (the default when the index holds claim vectors) or by "
+                             "its best section")
     search.add_argument("--full", action="store_true", help="show each topic's sections and summary too")
     evaluation = commands.add_parser("evaluate", help="measure how well an index finds the answers to known questions")
     evaluation.add_argument("index", type=Path)

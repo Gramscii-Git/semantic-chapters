@@ -221,12 +221,15 @@ class TopicIndex(Record):
 
     def search_summaries(
         self, query_embedding: Embedding, *, embedding_model: str, limit: int, min_score: float,
-        rank: Literal["sections", "claims"] = "sections",
+        rank: Literal["auto", "sections", "claims"] = "auto",
     ) -> list[SummaryMatch]:
-        """Rank topics by their best section vector, or by their best claim with rank "claims", and return those
-        above the caller's floor. A section without claim vectors takes part in a claim ranking by its own vector."""
-        if rank not in ("sections", "claims"):
-            raise ValueError('rank must be "sections" or "claims"')
+        """Rank topics by their best claim, or by their best section vector with rank "sections", and return those
+        above the caller's floor; "auto" ranks by claims when the index holds their vectors. A section without claim
+        vectors takes part in a claim ranking by its own vector."""
+        if rank not in ("auto", "sections", "claims"):
+            raise ValueError('rank must be "auto", "sections" or "claims"')
+        if rank == "auto":  # on the Italy bench the closest claim finds the first topic right more often
+            rank = "claims" if self.holds_claim_embeddings else "sections"
         query = self._query(query_embedding, embedding_model, limit, min_score)
         if rank == "claims" and not self.holds_claim_embeddings:
             raise ValueError(NO_CLAIM_EMBEDDINGS)

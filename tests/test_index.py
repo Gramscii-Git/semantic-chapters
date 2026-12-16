@@ -107,7 +107,9 @@ class TopicIndexTest(unittest.TestCase):
 
     def test_summary_search_preserves_opaque_ids_and_canonicalizes_model_names(self):
         index = TopicIndex.model_validate_json(self.build().model_dump_json())
-        result = index.search_summaries((1, 0, .3), embedding_model=" encoder ", limit=3, min_score=.5)
+        result = index.search_summaries(
+            (1, 0, .3), embedding_model=" encoder ", limit=3, min_score=.5, rank="sections",
+        )
         self.assertEqual(len(result), 1)
         self.assertEqual(index.document.document_id, " report ")
         self.assertEqual(result[0].topic.chunk_ids, (" method ", "result"))
@@ -236,8 +238,13 @@ class TopicIndexTest(unittest.TestCase):
         by_claims = index.search_summaries((1, 0, .3), embedding_model="encoder", limit=2, min_score=-1, rank="claims")
         for match in by_claims:
             self.assertAlmostEqual(match.score, 1.0, places=6)
-        by_sections = index.search_summaries((1, 0, .3), embedding_model="encoder", limit=2, min_score=-1)
+        by_sections = index.search_summaries(
+            (1, 0, .3), embedding_model="encoder", limit=2, min_score=-1, rank="sections",
+        )
         self.assertLess(by_sections[1].score, .1)
+        # with claim vectors a topic is ranked by its closest claim, unless sections are asked
+        by_default = index.search_summaries((1, 0, .3), embedding_model="encoder", limit=2, min_score=-1)
+        self.assertEqual(by_default, by_claims)
         with self.assertRaisesRegex(ValueError, "rank"):
             index.search_summaries((1, 0, .3), embedding_model="encoder", limit=2, min_score=-1, rank="words")
         self.checkpoint = self.checkpoint.with_name("without.sqlite")
@@ -247,6 +254,10 @@ class TopicIndexTest(unittest.TestCase):
             without.search_claims((1, 0, .3), embedding_model="encoder", limit=1, min_score=-1)
         with self.assertRaisesRegex(ValueError, message):
             without.search_summaries((1, 0, .3), embedding_model="encoder", limit=1, min_score=-1, rank="claims")
+        self.assertEqual(  # without them, by its closest section
+            without.search_summaries((1, 0, .3), embedding_model="encoder", limit=2, min_score=-1),
+            without.search_summaries((1, 0, .3), embedding_model="encoder", limit=2, min_score=-1, rank="sections"),
+        )
 
     def test_keywords_are_embedded_as_queries_and_the_rest_as_documents(self):
         queries = []
@@ -535,7 +546,7 @@ class TopicIndexTest(unittest.TestCase):
         )
         self.assertEqual(index.topics[1].title, "Invoice aggregate")
         saved = TopicIndex.model_validate_json(index.model_dump_json())
-        found = saved.search_summaries((1, 0, .3), embedding_model="encoder", limit=1, min_score=.5)
+        found = saved.search_summaries((1, 0, .3), embedding_model="encoder", limit=1, min_score=.5, rank="sections")
         self.assertEqual(found[0].topic.chunk_ids, (" method ", "result"))
         self.assertEqual(found[0].topic.summary, "")
 

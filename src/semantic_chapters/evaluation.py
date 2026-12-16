@@ -43,6 +43,7 @@ def evaluate(
     for question, query in zip(questions, queries, strict=True):
         matches = index.search_summaries(
             tuple(query), embedding_model=index.embedding_model, limit=len(index.topics), min_score=-1,
+            rank="sections",
         )
         first_topics.append(matches[0])
         topic_ranks.append(_rank([match.topic.chunk_ids for match in matches], question.chunk_ids))
