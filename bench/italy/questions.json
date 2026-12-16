@@ -1,0 +1,162 @@
+{
+ "questions": [
+  {
+   "question": "What fuelled the large Italian emigrant diaspora to the Americas?",
+   "chunk_ids": [
+    "p001",
+    "p014",
+    "p048"
+   ]
+  },
+  {
+   "question": "Where were Lower Paleolithic artefacts dating back 850,000 years recovered?",
+   "chunk_ids": [
+    "p004"
+   ]
+  },
+  {
+   "question": "Who absorbed the Lombard kingdom into Francia?",
+   "chunk_ids": [
+    "p007"
+   ]
+  },
+  {
+   "question": "Which powers formed the Italic League?",
+   "chunk_ids": [
+    "p010"
+   ]
+  },
+  {
+   "question": "Where did Garibaldi meet Victor Emmanuel II and hail him as King of Italy?",
+   "chunk_ids": [
+    "p013"
+   ]
+  },
+  {
+   "question": "Which country did Mussolini invade in 1935?",
+   "chunk_ids": [
+    "p016"
+   ]
+  },
+  {
+   "question": "Which investigation uncovered extensive corruption in the early 1990s?",
+   "chunk_ids": [
+    "p019"
+   ]
+  },
+  {
+   "question": "What is the highest point in Italy?",
+   "chunk_ids": [
+    "p022"
+   ]
+  },
+  {
+   "question": "How many endemic plant species does Italy have?",
+   "chunk_ids": [
+    "p025"
+   ]
+  },
+  {
+   "question": "How long is the term of the president of Italy?",
+   "chunk_ids": [
+    "p028"
+   ]
+  },
+  {
+   "question": "What is the highest court for criminal and civil appeals?",
+   "chunk_ids": [
+    "p031"
+   ]
+  },
+  {
+   "question": "Since when has military service been voluntary?",
+   "chunk_ids": [
+    "p034"
+   ]
+  },
+  {
+   "question": "How much did Italy export in goods in 2024?",
+   "chunk_ids": [
+    "p037"
+   ]
+  },
+  {
+   "question": "Which is the poorest region of Italy by GDP per capita?",
+   "chunk_ids": [
+    "p040"
+   ]
+  },
+  {
+   "question": "Which is the country's largest seaport?",
+   "chunk_ids": [
+    "p043"
+   ]
+  },
+  {
+   "question": "How many World Heritage Sites does Italy have?",
+   "chunk_ids": [
+    "p046"
+   ]
+  },
+  {
+   "question": "What share of foreign citizens lived in the north in 2020?",
+   "chunk_ids": [
+    "p049"
+   ]
+  },
+  {
+   "question": "What is the eight per thousand regime?",
+   "chunk_ids": [
+    "p052"
+   ]
+  },
+  {
+   "question": "Which Italian architectural style inspired Neoclassical architecture?",
+   "chunk_ids": [
+    "p055"
+   ]
+  },
+  {
+   "question": "Who brought Impressionism from France to Italy?",
+   "chunk_ids": [
+    "p058"
+   ]
+  },
+  {
+   "question": "When did Dario Fo win the Nobel Prize?",
+   "chunk_ids": [
+    "p061"
+   ]
+  },
+  {
+   "question": "Which musical instruments were invented in Italy?",
+   "chunk_ids": [
+    "p064"
+   ]
+  },
+  {
+   "question": "When was the heyday of Italian neorealism?",
+   "chunk_ids": [
+    "p067"
+   ]
+  },
+  {
+   "question": "How many World Cups has Italy's football team won?",
+   "chunk_ids": [
+    "p070"
+   ]
+  },
+  {
+   "question": "Since when has the Venice Film Festival been held?",
+   "chunk_ids": [
+    "p073"
+   ]
+  },
+  {
+   "question": "Who designed the dome of Florence Cathedral?",
+   "chunk_ids": [
+    "p056"
+   ]
+  }
+ ]
+}
