@@ -21,17 +21,17 @@ class BenchTest(unittest.TestCase):
     def test_the_published_numbers_come_out_of_the_published_files(self):
         methods = self.evaluate("questions.json", "queries.json")
         self.assertEqual(methods["topics_by_section"],
-                         {"hit@1": .88, "hit@3": .99, "mrr": .9358, "chunks_in_first": 10.53, "holds_most": .88})
+                         {"hit@1": .87, "hit@3": .99, "mrr": .9267, "chunks_in_first": 10.42, "holds_most": .87})
         self.assertEqual(methods["topics_by_claim"],
-                         {"hit@1": .97, "hit@3": 1.0, "mrr": .985, "chunks_in_first": 10.66, "holds_most": .97})
+                         {"hit@1": .95, "hit@3": .98, "mrr": .9692, "chunks_in_first": 10.58, "holds_most": .95})
         self.assertEqual(methods["topics_by_both"],
-                         {"hit@1": .98, "hit@3": 1.0, "mrr": .99, "chunks_in_first": 10.65, "holds_most": .98})
-        self.assertEqual(methods["claims"], {"hit@1": .92, "hit@3": .97, "mrr": .9482, "chunks_in_first": 1.0})
+                         {"hit@1": .94, "hit@3": .98, "mrr": .9628, "chunks_in_first": 10.68, "holds_most": .94})
+        self.assertEqual(methods["claims"], {"hit@1": .89, "hit@3": .92, "mrr": .9123, "chunks_in_first": 1.0})
         self.assertEqual(methods["passages"], {"hit@1": .95, "hit@3": 1.0, "mrr": .9717, "chunks_in_first": 1.0})
 
     def test_the_published_numbers_on_themes_come_out_of_the_published_files(self):
         methods = self.evaluate("themes.json", "themes-queries.json")
         self.assertEqual(
             {name: methods[name]["holds_most"] for name in ("topics_by_section", "topics_by_claim", "topics_by_both")},
-            {"topics_by_section": .8667, "topics_by_claim": .6667, "topics_by_both": .8333},
+            {"topics_by_section": .8667, "topics_by_claim": .7333, "topics_by_both": .8333},
         )

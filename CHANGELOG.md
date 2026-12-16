@@ -12,9 +12,11 @@ A build started with 0.6.0 is finished with 0.6.0: its prompts change, and 0.6.1
 - `search` and `search_summaries` score a topic by the mean of its closest section and its closest claim when the
   index holds claim vectors, by its closest section otherwise; `--rank sections`, `--rank claims` and `--rank both`
   ask for one way.
-- The bench holds 100 factual questions instead of 26, and 30 general ones. On the factual ones the mean finds the
-  first topic right 98 times, sections 88 (10 questions against 0, p = 0.002); on the general ones the first topic
-  holds most of the theme 25 times, 26 by sections and 20 by claims.
+- The bench holds 100 factual questions instead of 26, and 30 general ones, and its index is built again with 0.6.1.
+  On the factual ones the mean finds the first topic right 94 times, sections 87 (7 questions against 0, p = 0.016);
+  on the general ones the first topic holds most of the theme 25 times, 26 by sections and 22 by claims.
+- The README says how the verifier did on the real example: 24 changed claims rejected out of 24, and no section
+  rejected among the 8 asked about as built.
 - `evaluate` reports topics ranked by sections, by claims and by both (`topics_by_section`, `topics_by_claim`,
   `topics_by_both`), each with `holds_most`, how often the first topic holds as many of the question's passages as any
   topic; its thresholds count the first topics of the ranking `search` uses.
