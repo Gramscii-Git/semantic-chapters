@@ -72,6 +72,8 @@ class Provider:
             })
         if request.task == "verification":
             return '{"title_supported": true, "unsupported_claims": []}'
+        if request.task == "title":
+            return '{"title": "Retitled protocol"}'
         return '{"keywords": ["stress test"]}' if "Endurance protocol" in request.prompt else '{"keywords": ["VAT"]}'
 
     def embed(self, texts):
@@ -364,6 +366,33 @@ class TopicIndexTest(unittest.TestCase):
             'verification rejected the title "Endurance protocol" and claim 5 ("Batch 4 passed.") as unsupported by its'
             " evidence", self.provider.requests["summary"][1].prompt,
         )
+
+    def test_a_rejected_title_is_written_again_from_the_verified_claims(self):
+        built = self.build()
+        summaries = self.provider.events["summary"]
+        self.provider = Provider()
+        self.checkpoint.unlink()
+        self.provider.overrides["verification"] = ['{"title_supported": false, "unsupported_claims": []}']
+        index = self.build()
+        self.assertEqual(self.provider.events["summary"], summaries)  # no summary written again for a title
+        self.assertEqual(self.provider.events["title"], 1)
+        request = self.provider.requests["title"][0].prompt
+        self.assertIn('verification rejected the title "Endurance protocol"', request)
+        self.assertIn("The sample withstood 40 cycles.", request)
+        first, again = built.topics[0].sections[0].summary, index.topics[0].sections[0].summary
+        self.assertEqual(again.title, "Retitled protocol")
+        self.assertEqual(again.claims, first.claims)
+        # the new title is verified with the claims it was written from
+        self.assertIn("Retitled protocol", self.provider.requests["verification"][1].prompt)
+
+    def test_a_title_rejected_on_every_attempt_writes_the_summary_again(self):
+        self.provider.overrides["verification"] = [
+            '{"title_supported": false, "unsupported_claims": []}',
+            *['{"title_supported": false, "unsupported_claims": []}'] * SETTINGS.max_attempts,
+        ]
+        self.build()
+        self.assertEqual(self.provider.events["title"], SETTINGS.max_attempts)
+        self.assertIn("title failed after", self.provider.requests["summary"][1].prompt)
 
     def test_exact_quote_and_verifier_rejection_require_regeneration(self):
         self.provider.overrides["summary"] = [json.dumps({
