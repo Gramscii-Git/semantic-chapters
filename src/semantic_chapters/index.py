@@ -136,6 +136,12 @@ class Section(Record):
             raise ValueError("a section holds one claim embedding for each claim of its summary")
         return self
 
+    @property
+    def uncited_chunk_ids(self) -> tuple[str, ...]:
+        """The chunks no claim cites, all of them without a summary: claim search never returns them."""
+        cited = {item.chunk_id for claim in (self.summary.claims if self.summary else ()) for item in claim.evidence}
+        return tuple(item for item in self.chunk_ids if item not in cited)
+
 
 class Topic(Record):
     number: Positive

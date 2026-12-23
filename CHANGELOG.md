@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.8.0
+
+A build started with 0.7.0 is finished with 0.7.0: 0.8.0 refuses its checkpoint as written by another version. The index
+keeps its form, and 0.7.0 reads one built with 0.8.0.
+
+- The passages of a section that no accepted claim cites are summarized on their own, once, and the claims the verifier
+  accepts are added to the section. On the summary of Istat's Rapporto annuale 2026, 80 passages in 12 sections with
+  Qwen3.5 9B, 7 passages had no claim and none is left without: 19 claims more, for 24 requests more than 104. A cited
+  passage may still hold facts no claim states.
+- The build command reports `uncited_passages`, and a section names those that remain in `uncited_chunk_ids`, which is
+  read from its claims and so works on any index.
+
 ## 0.7.0
 
 A build started with 0.6.1 is finished with 0.6.1: 0.7.0 refuses its checkpoint as written by another version. An index

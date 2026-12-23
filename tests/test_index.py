@@ -15,7 +15,7 @@ from semantic_chapters import (
     TopicIndex,
     build_index,
 )
-from semantic_chapters.build import _KeywordResponse, _shown, claim_vectors, embed_claims
+from semantic_chapters.build import STAGE_FORMAT, _KeywordResponse, _shown, claim_vectors, embed_claims
 from semantic_chapters.generation import GenerationRequest, ModelOutputError, checked_output
 from semantic_chapters.index import Claim, Evidence, decode_vectors, encode_vector
 
@@ -232,7 +232,7 @@ class TopicIndexTest(unittest.TestCase):
             self.build()
         self.checkpoint = self.checkpoint.with_name("later.sqlite")
         self.build()
-        with mock.patch("semantic_chapters.build.STAGE_FORMAT", 5), self.assertRaisesRegex(
+        with mock.patch("semantic_chapters.build.STAGE_FORMAT", STAGE_FORMAT + 1), self.assertRaisesRegex(
             ValueError, "written by another version",
         ):
             self.build()
@@ -516,21 +516,70 @@ class TopicIndexTest(unittest.TestCase):
             self.assertIn("judge each claim once, under its number, from 1 to 2", request.prompt)
 
     def test_a_claim_rejected_on_every_attempt_is_dropped_and_the_others_stay(self):
-        self.provider.overrides["summary"] = [_answer(("There was a setup.", 1), ("The sample broke.", 2))]
+        self.provider.overrides["summary"] = [_answer(
+            ("There was a setup.", 1), ("The sample broke.", 2), ("The sample withstood 40 cycles.", 2),
+        )]
         self.provider.overrides["verification"] = [Verdict(2), Verdict(1), Verdict(1)]
         self.provider.overrides["repair"] = [_repair("The sample bent.", 2), _repair("The sample sank.", 2)]
         section = self.build().topics[0].sections[0]
-        self.assertEqual([claim.text for claim in section.summary.claims], ["There was a setup."])
+        self.assertEqual([claim.text for claim in section.summary.claims],
+                         ["There was a setup.", "The sample withstood 40 cycles."])
         self.assertEqual(section.dropped_claims, 1)
         self.assertEqual(self.provider.events["repair"], SETTINGS.max_attempts - 1)
 
     def test_a_repair_that_fails_keeps_what_was_verified(self):
-        self.provider.overrides["summary"] = [_answer(("There was a setup.", 1), ("The sample broke.", 2))]
+        self.provider.overrides["summary"] = [_answer(
+            ("There was a setup.", 1), ("The sample broke.", 2), ("The sample withstood 40 cycles.", 2),
+        )]
         self.provider.overrides["verification"] = [Verdict(2)]
         self.provider.overrides["repair"] = ["not JSON"] * SETTINGS.max_attempts
         section = self.build().topics[0].sections[0]
-        self.assertEqual([claim.text for claim in section.summary.claims], ["There was a setup."])
+        self.assertEqual([claim.text for claim in section.summary.claims],
+                         ["There was a setup.", "The sample withstood 40 cycles."])
         self.assertEqual((section.dropped_claims, self.provider.events["repair"]), (1, SETTINGS.max_attempts))
+
+    def test_the_passages_no_claim_cites_are_summarized_on_their_own(self):
+        self.provider.overrides["summary"] = [
+            _answer(("The sample withstood 40 cycles.", 2)),
+            _answer(("There was a setup.", 1), ("It was blue.", 1), title="Another title"),
+        ]
+        self.provider.overrides["verification"] = [Verdict(), Verdict(2)]
+        section = self.build().topics[0].sections[0]
+        asked = self.provider.requests["summary"][1]
+        self.assertEqual(_source(asked.prompt), [{"1": "Method and test setup."}])
+        self.assertEqual(section.summary.title, "Endurance protocol")
+        # in the order of the passages, each with the evidence of its own
+        self.assertEqual([(claim.text, claim.evidence[0].chunk_id) for claim in section.summary.claims],
+                         [("There was a setup.", " method "), ("The sample withstood 40 cycles.", "result")])
+        self.assertEqual((section.dropped_claims, section.uncited_chunk_ids), (1, ()))
+        self.assertEqual(self.provider.events["summary"], 3)  # the other topic's summary cites all its passages
+
+    def test_a_sentence_of_a_later_uncited_passage_keeps_its_own_evidence(self):
+        self.provider.overrides["summary"] = [
+            _answer(("There was a setup.", 1)), _answer(("The sample withstood 40 cycles.", 1)),
+        ]
+        section = self.build().topics[0].sections[0]
+        self.assertEqual([(claim.text, claim.evidence[0].quote) for claim in section.summary.claims], [
+            ("There was a setup.", "Method and test setup."),
+            ("The sample withstood 40 cycles.", "The sample withstood 40 cycles."),
+        ])
+
+    def test_a_claim_repeated_about_an_uncited_passage_keeps_its_first_evidence(self):
+        self.provider.overrides["summary"] = [_answer(("It was tested.", 2)), _answer(("it was tested.", 1))]
+        section = self.build().topics[0].sections[0]
+        self.assertEqual([claim.evidence[0].chunk_id for claim in section.summary.claims], ["result"])
+        self.assertEqual(section.uncited_chunk_ids, (" method ",))
+
+    def test_a_passage_that_stays_uncited_is_named_and_the_section_stands(self):
+        for failure in (["not JSON"] * SETTINGS.max_attempts, [_answer(("It was blue.", 1))]):
+            with self.subTest(failure=failure[0]):
+                self.provider = Provider()
+                self.checkpoint = self.checkpoint.with_name(f"{len(failure)}.sqlite")
+                self.provider.overrides["summary"] = [_answer(("The sample withstood 40 cycles.", 2)), *failure]
+                self.provider.overrides["verification"] = [Verdict(), Verdict(1)]
+                section = self.build().topics[0].sections[0]
+                self.assertEqual([claim.text for claim in section.summary.claims], ["The sample withstood 40 cycles."])
+                self.assertEqual(section.uncited_chunk_ids, (" method ",))
 
     def test_claims_are_verified_in_batches_that_fit_and_rejected_by_their_own_number(self):
         rows = [f"Row {i} of the table reports that batch {i} passed the endurance trial." for i in range(8)]

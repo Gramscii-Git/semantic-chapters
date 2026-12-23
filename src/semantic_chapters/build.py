@@ -40,7 +40,7 @@ from .index import (
 )
 from .sentences import Numbered, numbered
 
-STAGE_FORMAT = 4  # what a saved stage holds: raise it when a stage of this version could mislead another
+STAGE_FORMAT = 5  # what a saved stage holds: raise it when a stage of this version could mislead another
 # the settings a saved stage depends on; the others say how hard to try, how to pack and what to do on failure, and may
 # change between the runs of one checkpoint
 STAGE_SETTINGS = frozenset({"keyword_limit", "chunks_per_keyword", "min_quote_length", "claim_embeddings"})
@@ -434,9 +434,38 @@ class _IndexBuild:
         return _cut(self.runtime, self.settings.embedding_context_window, line)
 
     def summarize(self, ids: tuple[str, ...]) -> _Verified:
-        """The title and claims the verifier accepts. Only the claims it rejects are written again, and those it still
-        rejects after `max_attempts` are left out: ModelOutputError only when none is accepted."""
+        """The title and claims the verifier accepts. The passages none of these claims cites are then summarized on
+        their own, once, and the claims accepted there are added: when there are none, the section stands without."""
         source = self.numbered(ids)
+        title, title_supported, kept, written = self.accepted(source)
+        if missing := source.uncited([number for claim in kept for number in claim.sentences]):
+            own = self.numbered(missing)
+            try:
+                _, _, added, more = self.accepted(own)
+            except ModelOutputError:
+                pass  # the index still names these passages: Section.uncited_chunk_ids
+            else:
+                kept += [claim.model_copy(update={"sentences": source.renumbered(own, claim.sentences)})
+                         for claim in added]
+                written += more
+        first = {}
+        for claim in kept:  # of equal texts the first stays, with the passage it cites
+            first.setdefault(claim.text.casefold(), claim)
+        kept = list(first.values())
+        kept.sort(key=lambda claim: source.known(claim.sentences))  # as the passages stand
+        if not title_supported:
+            title = self.retitle(source, title, kept)
+        return _Verified(
+            summary=GroundedSummary(title=title, claims=tuple(
+                Claim(text=claim.text, evidence=source.evidence(claim.sentences)) for claim in kept
+            )),
+            dropped_claims=max(0, written - len(kept)),
+        )
+
+    def accepted(self, source: Numbered) -> tuple[str, bool | None, list[_CitedClaim], int]:
+        """The title written for these passages and whether the verifier accepts it; the claims it accepts; and how
+        many were written. Only the claims it rejects are written again, and those it still rejects after
+        `max_attempts` are left out: ModelOutputError only when none is accepted."""
         draft = checked_output(self.runtime, self.settings, partial(self.requests.summary, source), _Draft)
         written = _new(draft.claims, seen := set())
         title_supported, kept, rejected = self.sift(source, draft.title, written)
@@ -454,15 +483,7 @@ class _IndexBuild:
             raise ModelOutputError(
                 f"summary failed after {self.settings.max_attempts} attempts: verification rejected every claim"
             )
-        kept = list({claim.text.casefold(): claim for claim in kept}.values())
-        kept.sort(key=lambda claim: source.known(claim.sentences))  # as the passages stand
-        title = draft.title if title_supported else self.retitle(source, draft.title, kept)
-        return _Verified(
-            summary=GroundedSummary(title=title, claims=tuple(
-                Claim(text=claim.text, evidence=source.evidence(claim.sentences)) for claim in kept
-            )),
-            dropped_claims=max(0, len(written) - len(kept)),
-        )
+        return draft.title, title_supported, kept, len(written)
 
     def repair(self, source: Numbered, rejected: _CitedClaim) -> _CitedClaim | None:
         """The claim written again, None when that fails or does not fit: it is then left out, and the others stay."""

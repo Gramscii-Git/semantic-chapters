@@ -87,6 +87,15 @@ class Numbered:
         """The numbers some sentence has, each once and in order."""
         return tuple(sorted({number for number in numbers if 1 <= number <= len(self.places)}))
 
+    def uncited(self, numbers: Sequence[int]) -> tuple[str, ...]:
+        """The passages that hold none of these sentences, in order."""
+        cited = {self.places[number - 1][0] for number in self.known(numbers)}
+        return tuple(chunk_id for chunk_id in self.passages if chunk_id not in cited)
+
+    def renumbered(self, part: "Numbered", numbers: Sequence[int]) -> tuple[int, ...]:
+        """The numbers these sentences of `part`, which holds some of the same passages, have here."""
+        return tuple(self.places.index(part.places[number - 1]) + 1 for number in part.known(numbers))
+
     def evidence(self, numbers: Sequence[int]) -> tuple[Evidence, ...]:
         """The cited sentences as they stand in their passages, those that follow one another as one quote. A number
         no sentence has is passed over."""
