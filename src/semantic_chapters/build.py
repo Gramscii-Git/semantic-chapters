@@ -43,6 +43,11 @@ from .index import (
 _HYPHENATION = re.compile(r"-[^\S\n]*\n\s*(?=(\d)?)")  # a hyphen that ends a line, and the digit after it if any
 _SET_APART = re.compile(r"-\s+(?=\d)")  # a minus sign or a range's dash with spaces before its digit
 _WORD_HYPHEN = re.compile(r"-(?!\d)")  # a hyphen or dash, unless it is a minus sign or joins a digit
+# a dash that parts two phrases, where a quote may begin or end: an em dash, a doubled hyphen, an en dash that no digit
+# follows, or a dash with spaces before a digit, such as a list's bullet
+_PARTING = re.compile(r"[\u2014\u2015]|-{2,}|[\u2012\u2013](?!\s*\d)|[-\u2010-\u2013\u2212][^\S\n]+(?=\d)")
+_NUMBER_BEFORE = re.compile(r"(?:\d[.,]?|-)\Z")  # what comes before a digit that does not begin its number
+_NUMBER_AFTER = re.compile(r"[-.,]?\d")  # what comes after a digit that does not end its number
 STAGE_FORMAT = 3  # what a saved stage holds: raise it when a stage of this version could mislead another
 # the settings a saved stage depends on; the others say how hard to try, how to pack and what to do on failure, and may
 # change between the runs of one checkpoint
@@ -82,6 +87,38 @@ def _comparable(text: str) -> str:
             marks.append('"' if kind in ("Pi", "Pf") or char in "'\"" else char)
     joined = _HYPHENATION.sub(lambda line_end: "-" if line_end[1] else "", "".join(marks))
     return " ".join(_WORD_HYPHEN.sub("", _SET_APART.sub("-", joined)).split())
+
+
+def _one_word(before: str, after: str) -> bool:
+    """Whether two neighbouring characters are letters of one word. Only letters that have a case tell: Chinese or
+    Thai is written without spaces, and Arabic joins a conjunction to its word. A capital after a small letter begins
+    another word, as in a heading that lost its line break."""
+    return all(char.lower() != char.upper() for char in (before, after)) and not (before.islower() and after.isupper())
+
+
+def _bounded(quote: str, source: str) -> bool:
+    """Whether the quote occurs in the source, both comparable, where it cuts neither a word nor a number."""
+    start = source.find(quote)
+    while start >= 0:
+        before, after = source[max(start - 2, 0):start], source[start + len(quote):][:2]
+        if not (
+            _one_word(before[-1:], quote[0]) or _one_word(quote[-1], after[:1])
+            or (quote[0].isdecimal() and _NUMBER_BEFORE.search(before))
+            or (quote[-1].isdecimal() and _NUMBER_AFTER.match(after))
+        ):
+            return True
+        start = source.find(quote, start + 1)
+    return False
+
+
+def _whole(quote: str, source: str) -> bool:
+    """Whether a quote its source holds begins and ends with whole words and numbers: "5% of patients" is not what
+    "15% of patients" says, nor "effective" what "ineffective" says. Comparable text joins the words around a dash, so
+    the two are also read with a space for each dash that parts phrases."""
+    readings = [(quote, source), tuple(
+        _PARTING.sub(" ", unicodedata.normalize("NFKC", text)) for text in (quote, source)
+    )]
+    return any(_bounded(_comparable(part), _comparable(text)) for part, text in readings)
 
 
 def _shown(text: str) -> str:
@@ -394,21 +431,26 @@ class _IndexBuild:
         """Nothing when the summary passes; the summary under a new title when the verifier rejected only its title.
         Otherwise ModelOutputError, which has the summary written again."""
         member_ids, shortest = set(ids), self.settings.min_quote_length
-        unquoted, short = [], []
+        unquoted, cut, short = [], [], []
         for number, claim in enumerate(summary.claims, start=1):
             for evidence in claim.evidence:
                 quote = _comparable(evidence.quote)
                 if not quote or evidence.chunk_id not in member_ids:  # nothing left to find, or no chunk to find it in
                     unquoted.append(number)
                     continue
-                source = _comparable(self.passages[evidence.chunk_id].text)
+                text = self.passages[evidence.chunk_id].text
+                source = _comparable(text)
                 if quote not in source:
                     unquoted.append(number)
+                elif not _whole(evidence.quote, text):
+                    cut.append(number)
                 elif len(quote) < shortest and quote != source:
                     short.append(number)
         problems = [
             *([_numbered(unquoted, summary.claims, "requires a verbatim quote from its cited source chunk",
                          "require verbatim quotes from their cited source chunks")] if unquoted else []),
+            *([_numbered(cut, summary.claims, "requires a quote that begins and ends with a whole word or number",
+                         "require quotes that begin and end with a whole word or number")] if cut else []),
             *([_numbered(short, summary.claims,
                          f"requires a quote of at least {shortest} characters, or its whole chunk",
                          f"require quotes of at least {shortest} characters, or their whole chunks")] if short else []),
@@ -416,13 +458,9 @@ class _IndexBuild:
         if problems:
             raise ModelOutputError("; ".join(problems))
 
-        def batch_fits(claims: Sequence[Claim]) -> bool:
-            request = self.verification_request(summary.title, tuple(claims), passages, "")
-            return fits(self.runtime, request, self.settings.context_window)
-
         claims, checked, title_supported, unsupported = summary.claims, 0, True, []
         while claims:
-            size = _longest(claims, batch_fits)
+            size = self.verifiable(summary.title, claims, passages)
             if not size:
                 raise ModelOutputError("a claim and its evidence exceed the verification budget; shorten them")
             verdict = self.verify_batch(summary.title, claims[:size], passages)
@@ -444,12 +482,11 @@ class _IndexBuild:
         """The summary under a title written from its verified claims, which the verifier accepts with as many of the
         claims as one request holds."""
         claims_json = _json([claim.text for claim in summary.claims])
-        size = _longest(summary.claims, lambda run: fits(
-            self.runtime, self.verification_request(summary.title, tuple(run), passages, ""),
-            self.settings.context_window,
-        ))
 
         def check(answer: _TitleResponse) -> None:
+            size = self.verifiable(answer.title, summary.claims, passages)  # a longer title leaves room for fewer
+            if not size:
+                raise ModelOutputError(f"the title {_shown(answer.title)} exceeds the verification budget; shorten it")
             if not self.verify_batch(answer.title, summary.claims[:size], passages).title_supported:
                 raise ModelOutputError(f"verification rejected the title {_shown(answer.title)}")
 
@@ -459,6 +496,12 @@ class _IndexBuild:
             _TitleResponse, check, feedback=feedback,
         ).title
         return GroundedSummary(title=title, claims=summary.claims)
+
+    def verifiable(self, title: str, claims: Sequence[Claim], passages: str) -> int:
+        """How many of the first claims one verification request holds under this title."""
+        return _longest(claims, lambda run: fits(
+            self.runtime, self.verification_request(title, tuple(run), passages, ""), self.settings.context_window,
+        ))
 
     def verification_request(
         self, title: str, claims: tuple[Claim, ...], passages: str, feedback: str,

@@ -3,10 +3,11 @@
 import argparse
 import json
 import os
+import shutil
 import sqlite3
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from typing import Annotated, Any
+from uuid import uuid4
 
 from filelock import Timeout
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
@@ -92,17 +93,19 @@ class _GroupedBuild(BaseModel):
 
 
 def _write(output: Path, text: str) -> None:
-    """Write the whole text or nothing: a reader never sees half a file."""
-    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=output.parent, delete=False) as handle:
-        temporary = Path(handle.name)
-        try:
+    """Write the whole text or nothing: a reader never sees half a file. A new file gets the permissions any new file
+    gets, where a tempfile would be closed to other users; one written again keeps its own."""
+    temporary = output.parent / f".{uuid4().hex}.tmp"
+    try:
+        with temporary.open("x", encoding="utf-8") as handle:
+            if output.exists():
+                shutil.copymode(output, temporary)
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
-            handle.close()
-            os.replace(temporary, output)
-        finally:
-            temporary.unlink(missing_ok=True)
+        os.replace(temporary, output)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def main() -> None:
@@ -303,8 +306,9 @@ def _embed(args) -> None:
         batch = [item.text for item in passages[start:start + EMBED_BATCH]]
         embedded = [first[0] if start + place == longest else None for place in range(len(batch))]
         missing = [place for place, vector in enumerate(embedded) if vector is None]
-        for place, vector in zip(missing, runtime.embed([batch[place] for place in missing]), strict=True):
-            embedded[place] = vector
+        if missing:  # nothing when the longest passage is alone in its batch: llama.cpp refuses an empty request
+            for place, vector in zip(missing, runtime.embed([batch[place] for place in missing]), strict=True):
+                embedded[place] = vector
         vectors.extend(unit_vectors(embedded, len(batch)).tolist())
     for item, vector in zip(payload["passages"], vectors, strict=True):
         item["embedding"] = vector

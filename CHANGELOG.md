@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+A build started with 0.6.1 can be finished with this version: what its checkpoint holds is kept as it was verified.
+
+- `embed` no longer fails on an input of one passage, or on any whose longest passage is alone in its batch of 32: it
+  sent the embedder an empty request, which llama.cpp refuses.
+- A quote that cuts a word or a number is refused: "5% of patients" passed as a verbatim quote of "15% of patients",
+  and "effective" of "ineffective". The feedback asks for whole words. No quote of the published bench is refused.
+- An output file gets the permissions of any new file, instead of being readable by its owner alone; a file written
+  again keeps its own, so one written by an earlier version stays closed until its permissions are changed.
+- A new title longer than the rejected one no longer stops the build when the context is almost full: it is verified
+  with the claims that fit beside it, and a title that leaves room for none is asked again shorter.
+
 ## 0.6.1
 
 A build started with 0.6.0 is finished with 0.6.0: its prompts change, and 0.6.1 refuses its checkpoint.

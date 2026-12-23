@@ -16,7 +16,15 @@ from semantic_chapters import (
     TopicIndex,
     build_index,
 )
-from semantic_chapters.build import _KeywordResponse, _named, _shown, claim_vectors, embed_claims
+from semantic_chapters.build import (
+    _comparable,
+    _KeywordResponse,
+    _named,
+    _shown,
+    _whole,
+    claim_vectors,
+    embed_claims,
+)
 from semantic_chapters.generation import GenerationRequest, ModelOutputError, checked_output
 from semantic_chapters.index import Claim, Evidence, decode_vectors, encode_vector
 
@@ -413,6 +421,28 @@ class TopicIndexTest(unittest.TestCase):
         self.assertEqual(self.provider.events["title"], SETTINGS.max_attempts)
         self.assertIn("title failed after", self.provider.requests["summary"][1].prompt)
 
+    def test_a_new_title_longer_than_the_rejected_one_does_not_stop_the_build(self):
+        rejected = '{"title_supported": false, "unsupported_claims": []}'
+        settings = SETTINGS.model_copy(update={"context_window": 200, "max_output_tokens": 40})
+        for words, titles in ((30, 1), (40, 2)):  # one of the two claims fits beside the new title, then none does
+            with self.subTest(words=words):
+                self.provider = Provider()
+                self.checkpoint = self.checkpoint.with_name(f"{words}.sqlite")
+                self.provider.overrides["verification"] = [rejected]
+                self.provider.overrides["title"] = [json.dumps({"title": "Endurance " + "protocol " * words})]
+                index = self.build(settings)
+                self.assertEqual(self.provider.events["title"], titles)
+                self.assertEqual(self.provider.events["summary"], 2)  # one for each topic: none written again
+                self.assertEqual(len(index.topics[0].sections[0].summary.claims), 2)
+                if titles == 2:
+                    self.assertIn("exceeds the verification budget; shorten it",
+                                  self.provider.requests["title"][1].prompt)
+                    self.assertEqual(index.topics[0].title, "Retitled protocol")
+                else:
+                    checked = self.provider.requests["verification"][1].prompt.split("Source passages as JSON:")[0]
+                    self.assertIn("Method and test setup.", checked)
+                    self.assertNotIn("The sample withstood 40 cycles.", checked)
+
     def test_exact_quote_and_verifier_rejection_require_regeneration(self):
         self.provider.overrides["summary"] = [json.dumps({
             "title": "Unfounded", "claims": [{"text": "No failures", "evidence": [
@@ -500,6 +530,54 @@ class TopicIndexTest(unittest.TestCase):
                 build_index(passages, document=DOCUMENT, settings=SETTINGS.model_copy(update={"unverified": "mark"}),
                             runtime=provider.runtime(), checkpoint=checkpoint)
                 self.assertEqual(provider.events["summary"], 1 if matches else 2)  # then the provider's own answer
+
+    def test_a_quote_that_cuts_a_word_or_a_number_is_refused(self):
+        for quote, source in (
+            ("5% of patients improved", "In the trial 15% of patients improved."),
+            ("5% of patients improved", "In the trial 3.5% of patients improved."),
+            ("340 km2 of land", "It covers 301,340 km\u00b2 of land."),
+            ("the area grew by 3", "Then the area grew by 3.5 million."),
+            ("the area grew by 30", "Then the area grew by 301,340 hectares."),
+            ("5% change in output", "It saw a \u22125% change in output."),
+            ("20 patients were seen", "Between 10\u201320 patients were seen."),
+            ("effective in children", "The drug was ineffective in children."),
+            ("effective in children", "The drug was non-effective in children."),
+            ("the drug was effect", "In children the drug was effective."),
+            ("\u00e8 legale in Italia", "La pratica \u00e8 legale in Italiana memoria."),
+        ):
+            with self.subTest(quote=quote, source=source):
+                self.assertIn(_comparable(quote), _comparable(source))  # held, but cut
+                self.assertFalse(_whole(quote, source))
+        self.provider.overrides["summary"] = [json.dumps({"title": "Endurance protocol", "claims": [{
+            "text": "The sample withstood 4 cycles.",
+            "evidence": [{"chunk_id": "result", "quote": "The sample withstood 4"}],
+        }]})]
+        self.build()
+        self.assertIn(
+            'claim 1 ("The sample withstood 4 cycles.") requires a quote that begins and ends with a whole word or'
+            " number", self.provider.requests["summary"][1].prompt,
+        )
+
+    def test_a_quote_may_begin_and_end_wherever_words_do(self):
+        for quote, source in (
+            ("5% of patients improved", "Of 15% treated, 5% of patients improved."),  # its first occurrence is cut
+            ("5% of patients improved", "15% of patients improved, then 5% of patients improved."),
+            ("the capital of Italy", "Rome\u2014the capital of Italy\u2014is old."),
+            ("the capital of Italy", "Rome--the capital of Italy--is old."),
+            ("the capital of Italy", "Rome\u2013the capital of Italy\u2013is old."),
+            ("the capital of Italy", "Rome \u2014\nthe capital of Italy \u2014 is old."),
+            ("50 km from the sea", "It lies inland\u201450 km from the sea."),
+            ("5 patients improved", "Results:\n- 5 patients improved\n- 3 did not"),
+            ("Italia \u00e8 una repubblica", "L\u2019Italia \u00e8 una repubblica."),
+            ("in 1995", "It was built in 1995, then sold."),
+            ("mortality fell", "In that year mortality fell12 again."),  # a footnote's number
+            ("The climate is mild", "ClimateThe climate is mild."),  # a heading that lost its line break
+            ("\u610f\u5927\u5229\u5728\u6b27\u6d32", "\u56e0\u6b64\u610f\u5927\u5229\u5728\u6b27\u6d32\u5357"),
+            ("identified in the sea", "It was identi-\nfied in the sea."),
+        ):
+            with self.subTest(quote=quote, source=source):
+                self.assertIn(_comparable(quote), _comparable(source))
+                self.assertTrue(_whole(quote, source))
 
     def test_every_unquoted_claim_is_named_in_one_feedback(self):
         self.provider.overrides["summary"] = [json.dumps({"title": "Endurance protocol", "claims": [
