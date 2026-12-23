@@ -66,7 +66,7 @@ A separate verification call reads the title and the claims, each with the numbe
 
 Verification is model-assisted, and its accuracy depends on the models and documents. Two measures on a small model, Qwen3.5 9B (Q4_K_M, llama.cpp, temperature 0), with passages of the article below; [`bench/compare`](https://github.com/Gramscii-Git/semantic-chapters/tree/main/bench/compare) repeats them:
 
-- Of 77 claims, 27 were altered (a number, a name, a negation, a qualification). The verifier rejected 26 of the 27 and 1 of the 50 true ones; asked as 0.6.1 asks, it rejected 20 and 21.
+- Of 77 claims, 27 were altered (a number, a name, a negation, a qualification). The verifier rejected 26 of the 27 and 1 of the 50 true ones; asked as 0.6.1 asks, it rejected 20 and 21. Each of the 27, given back to be written again, came back with what the passage says, and was accepted.
 - Four groups of three passages, with at most 2,048 tokens for an answer: 0.7.0 verified all four sections at the first attempt, with 109 claims and 5,599 tokens written; 0.6.1 verified one, with 13 claims and 19,470 tokens, since 7 of its 11 summaries, which copy their quotes, reached the limit.
 
 They say how reliably an index is built, not how well it is searched. Choose the generation model on your own documents.

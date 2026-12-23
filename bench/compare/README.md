@@ -42,5 +42,9 @@ close to a sentence of the source.
 The altered claim it accepted says that universal suffrage was adopted in 1913, where the passage says male universal
 suffrage.
 
+The 27 altered claims were then taken as rejected and written again, one request for each with the passages it cites:
+each came back with what the passage says and was accepted. Asked for one group at a time, 19 were: in the group that
+starts at passage 30 the model went through the passages from the first sentence in place of the claims.
+
 One run each, at temperature 0, on one article and one notice. It measures how reliably an index is built; how well one
 is searched is measured in `bench/italy`, on an index built with 0.6.1.
