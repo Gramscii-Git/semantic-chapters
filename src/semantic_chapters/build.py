@@ -70,12 +70,10 @@ class _Draft(Record):
     claims: Annotated[tuple[_CitedClaim, ...], Field(min_length=1)]
 
 
-class _RepairedClaim(_CitedClaim):
-    claim: StrictInt  # the number of the rejected claim that this one replaces
-
-
 class _Repair(Record):
-    claims: tuple[_RepairedClaim, ...]
+    """A new claim for each rejected one, under its number: asked for a list, a small model stops after the first."""
+
+    claims: dict[str, _CitedClaim]
 
 
 class _Verified(Record):
@@ -99,27 +97,22 @@ def _shown(text: str) -> str:
     return json.dumps(text if len(text) <= SHOWN else text[:SHOWN].rstrip() + "...", ensure_ascii=False)
 
 
-def _citing(schema: dict, sentences: int, rejected: int | None = None) -> dict:
-    """The schema of an answer whose claims cite sentences numbered up to `sentences`, and replace the rejected claims
-    numbered up to `rejected`."""
+def _citing(schema: dict, sentences: int) -> dict:
+    """The schema of an answer whose claims cite sentences numbered up to `sentences`."""
     limited = deepcopy(schema)
-    claim = limited["$defs"]["_CitedClaim" if rejected is None else "_RepairedClaim"]
-    claim["properties"]["sentences"].update(
+    limited["$defs"]["_CitedClaim"]["properties"]["sentences"].update(
         minItems=1, maxItems=CITED, items={"type": "integer", "minimum": 1, "maximum": sentences},
     )
-    if rejected is not None:  # the number comes first: a server that follows the schema has it written before the text
-        number = {**claim["properties"].pop("claim"), "minimum": 1, "maximum": rejected}
-        claim["properties"] = {"claim": number, **claim["properties"]}
-        limited["properties"]["claims"]["maxItems"] = rejected
     return limited
 
 
-def _judging(schema: dict, claims: int) -> dict:
-    """The schema of a verdict on `claims` claims: one answer for each, none left out."""
+def _each(schema: dict, claims: int) -> dict:
+    """The schema of an answer that holds one value for each of `claims` claims, under its number, none left out."""
     limited = deepcopy(schema)
     numbers = [str(number) for number in range(1, claims + 1)]
+    value = limited["properties"]["claims"]["additionalProperties"]
     limited["properties"]["claims"] = {
-        "type": "object", "properties": {number: {"type": "boolean"} for number in numbers}, "required": numbers,
+        "type": "object", "properties": dict.fromkeys(numbers, value), "required": numbers,
         "additionalProperties": False,
     }
     return limited
@@ -264,7 +257,7 @@ class _Requests:
     def repair(self, source: Numbered, rejected: Sequence[_CitedClaim], feedback: str) -> GenerationRequest:
         return self.request(
             "repair", feedback, passages_json=source.as_json, claims_json=_claims_json(rejected),
-            schema=_citing(self.schemas["repair"], len(source.places), len(rejected)),
+            schema=_each(_citing(self.schemas["repair"], len(source.places)), len(rejected)),
         )
 
     def verification(
@@ -272,7 +265,7 @@ class _Requests:
     ) -> GenerationRequest:
         return self.request(
             "verification", feedback, passages_json=source.as_json, title_json=_json(title),
-            claims_json=_claims_json(claims), schema=_judging(self.schemas["verification"], len(claims)),
+            claims_json=_claims_json(claims), schema=_each(self.schemas["verification"], len(claims)),
         )
 
 
@@ -462,9 +455,8 @@ class _IndexBuild:
                 answer = checked_output(
                     self.runtime, self.settings, partial(self.requests.repair, source, rejected[:size]), _Repair,
                 )
-                # one new claim for each rejected one: a model may write again also those it was not asked for
-                replaced = {claim.claim: claim for claim in reversed(answer.claims) if 1 <= claim.claim <= size}
-                again = _new((replaced[number] for number in sorted(replaced)), seen)
+                asked = (str(number) for number in range(1, size + 1))
+                again = _new((answer.claims[number] for number in asked if number in answer.claims), seen)
                 title, accepted, again = self.sift(source, draft.title, again)
             except ModelOutputError:  # what was verified before stays
                 break

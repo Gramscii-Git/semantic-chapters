@@ -3,6 +3,7 @@
     python compare.py build  --label 0.6.1 --out results
     python compare.py build  --label 0.7 --out results
     python compare.py verify --label 0.7 --out results
+    python compare.py repair --label 0.7 --out results
     python compare.py report --out results
 """
 
@@ -94,13 +95,14 @@ def build(arguments, group: str) -> None:
     print("built", arguments.label, group, round(time.time() - start), "s", flush=True)
 
 
-def verify(arguments, group: str) -> None:
-    """Ask the verifier about claims of which some were altered: claims.json says which."""
+def ask(arguments, group: str) -> None:
+    """Ask the verifier about claims of which some were altered, as claims.json says, or have the altered ones written
+    again and ask it about those."""
     from semantic_chapters import Document, IndexSettings, Passage
     from semantic_chapters.build import _CitedClaim, _Requests
     from semantic_chapters.sentences import numbered
 
-    out = arguments.out / f"verify-{arguments.label}-{group}.json"
+    out = arguments.out / f"{arguments.action}-{arguments.label}-{group}.json"
     case = json.loads((HERE / "claims.json").read_text("utf-8")).get(group)
     if out.exists() or not case:
         return
@@ -112,10 +114,16 @@ def verify(arguments, group: str) -> None:
                       max_output_tokens=2048, embedding_context_window=2048), runtime,
     )
     source = numbered([Passage(chunk_id=item["chunk_id"], text=item["text"], embedding=(1,)) for item in found], 16)
-    claims = [_CitedClaim(text=claim["text"], sentences=claim["sentences"]) for claim in case["claims"]]
-    answer = json.loads(runtime.generate(requests.verification(source, case["title"], claims, "")))["claims"]
-    out.write_text(json.dumps({"label": arguments.label, "group": group, "answer": answer}), "utf-8")
-    print("verified", arguments.label, group, flush=True)
+    claims, saved = [_CitedClaim(text=claim["text"], sentences=claim["sentences"]) for claim in case["claims"]
+                     if arguments.action == "verify" or claim["altered"]], {}
+    if arguments.action == "repair":
+        saved["asked"] = [claim.text for claim in claims]
+        written = json.loads(runtime.generate(requests.repair(source, claims, "")))["claims"]
+        saved["written"] = [written[str(number)] for number in range(1, len(claims) + 1)]
+        claims = [_CitedClaim.model_validate_json(json.dumps(claim)) for claim in saved["written"]]
+    saved["answer"] = json.loads(runtime.generate(requests.verification(source, case["title"], claims, "")))["claims"]
+    out.write_text(json.dumps({"label": arguments.label, "group": group, **saved}, ensure_ascii=False), "utf-8")
+    print("done", arguments.action, arguments.label, group, flush=True)
 
 
 LEANING = re.compile(  # a claim that is not understood alone
@@ -164,11 +172,15 @@ def report(arguments) -> None:
                 altered, refused = altered + claim["altered"], refused + (claim["altered"] and not supported)
                 true, lost = true + (not claim["altered"]), lost + (not claim["altered"] and not supported)
         print(f"verifier {label}: altered claims refused {refused} of {altered}, true claims refused {lost} of {true}")
+    repaired = [json.loads(path.read_text("utf-8")) for path in sorted(arguments.out.glob("repair-*.json"))]
+    if repaired:
+        answers = [answer for saved in repaired for answer in saved["answer"].values()]
+        print(f"repair: {sum(answers)} of {len(answers)} altered claims written again and accepted")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("action", choices=("build", "verify", "report"))
+    parser.add_argument("action", choices=("build", "verify", "repair", "report"))
     parser.add_argument("--label", default="")
     parser.add_argument("--prompt", type=Path, help="a summary prompt to try in place of the package's")
     parser.add_argument("--out", type=Path, default=HERE / "results")
@@ -185,4 +197,4 @@ if __name__ == "__main__":
             own, text = package.load_prompt, chosen.prompt.read_text("utf-8")
             package.load_prompt = lambda name, values: text if name == "chapter_summary.md" else own(name, values)
         with ThreadPoolExecutor(chosen.parallel) as pool:
-            list(pool.map(lambda group: (build if chosen.action == "build" else verify)(chosen, group), GROUPS))
+            list(pool.map(lambda group: (build if chosen.action == "build" else ask)(chosen, group), GROUPS))
