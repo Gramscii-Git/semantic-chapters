@@ -118,7 +118,7 @@ def ask(arguments, group: str) -> None:
                      if arguments.action == "verify" or claim["altered"]], {}
     if arguments.action == "repair":
         saved["asked"] = [claim.model_dump() for claim in claims]
-        saved["written"] = list(json.loads(runtime.generate(requests.repair(source, claims, "")))["claims"].values())
+        saved["written"] = [json.loads(runtime.generate(requests.repair(source, claim, ""))) for claim in claims]
         claims = [_CitedClaim.model_validate_json(json.dumps(claim)) for claim in saved["written"]]
     saved["answer"] = json.loads(runtime.generate(requests.verification(source, case["title"], claims, "")))["claims"]
     out.write_text(json.dumps({"label": arguments.label, "group": group, **saved}, ensure_ascii=False), "utf-8")

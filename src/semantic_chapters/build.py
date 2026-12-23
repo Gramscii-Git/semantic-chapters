@@ -70,12 +70,6 @@ class _Draft(Record):
     claims: Annotated[tuple[_CitedClaim, ...], Field(min_length=1)]
 
 
-class _Repair(Record):
-    """A new claim for each rejected one, under its name: asked for a list, a small model stops after the first."""
-
-    claims: dict[str, _CitedClaim]
-
-
 class _Verified(Record):
     summary: GroundedSummary
     dropped_claims: Count
@@ -100,30 +94,25 @@ def _shown(text: str) -> str:
 def _citing(schema: dict, sentences: int) -> dict:
     """The schema of an answer whose claims cite sentences numbered up to `sentences`."""
     limited = deepcopy(schema)
-    limited["$defs"]["_CitedClaim"]["properties"]["sentences"].update(
+    claim = limited["$defs"]["_CitedClaim"] if "$defs" in limited else limited
+    claim["properties"]["sentences"].update(
         minItems=1, maxItems=CITED, items={"type": "integer", "minimum": 1, "maximum": sentences},
     )
     return limited
 
 
-def _each(schema: dict, names: Sequence[str]) -> dict:
-    """The schema of an answer that holds one value for each of the claims so named, none left out."""
+def _judging(schema: dict, claims: dict[str, _CitedClaim]) -> dict:
+    """The schema of a verdict that answers for each of the claims, none left out."""
     limited = deepcopy(schema)
-    value = limited["properties"]["claims"]["additionalProperties"]
     limited["properties"]["claims"] = {
-        "type": "object", "properties": dict.fromkeys(names, value), "required": list(names),
+        "type": "object", "properties": {number: {"type": "boolean"} for number in claims}, "required": list(claims),
         "additionalProperties": False,
     }
     return limited
 
 
-def _numbers(claims: Sequence) -> list[str]:
-    return [str(number) for number in range(1, len(claims) + 1)]
-
-
-def _names(claims: Sequence) -> list[str]:
-    """What rejected claims are called: under a bare number, a small model writes the sentence of that number."""
-    return [f"claim {number}" for number in _numbers(claims)]
+def _numbered(claims: Sequence[_CitedClaim]) -> dict[str, _CitedClaim]:
+    return {str(number): claim for number, claim in enumerate(claims, start=1)}
 
 
 def _distinct(terms: Sequence[str], limit: int) -> tuple[str, ...]:
@@ -226,14 +215,14 @@ class _Requests:
         common = set(self.context) | {"feedback"}
         self.prompts = {
             "summary": load_prompt("chapter_summary.md", common | {"passages_json"}),
-            "repair": load_prompt("chapter_repair.md", common | {"passages_json", "claims_json"}),
+            "repair": load_prompt("chapter_repair.md", common | {"passages_json", "claim_json"}),
             "keywords": load_prompt("chapter_keywords.md", common | {"summary_json", "keyword_limit"}),
             "title": load_prompt("chapter_title.md", common | {"summary_json"}),
             "verification": load_prompt("verify_summary.md", common | {"title_json", "claims_json", "passages_json"}),
         }
         self.schemas = {
             "summary": _Draft.model_json_schema(),
-            "repair": _Repair.model_json_schema(),
+            "repair": _CitedClaim.model_json_schema(),
             "keywords": _KeywordResponse.model_json_schema(),
             "title": _TitleResponse.model_json_schema(),
             "verification": _Verdict.model_json_schema(),
@@ -255,22 +244,22 @@ class _Requests:
             schema=_citing(self.schemas["summary"], len(source.places)),
         )
 
-    def repair(self, source: Numbered, rejected: Sequence[_CitedClaim], feedback: str) -> GenerationRequest:
+    def repair(self, source: Numbered, rejected: _CitedClaim, feedback: str) -> GenerationRequest:
+        """One claim for each request, with the passages it cites, or all when it cites none: a small model given
+        several claims, or more text than they need, writes the passages again in place of the claims."""
         return self.request(
-            "repair", feedback, passages_json=source.as_json, claims_json=_json({
-                name: {"text": claim.text, "sentences": source.shown(claim.sentences)}
-                for name, claim in zip(_names(rejected), rejected, strict=True)
-            }), schema=_each(_citing(self.schemas["repair"], len(source.places)), _names(rejected)),
+            "repair", feedback, passages_json=source.around(rejected.sentences), claim_json=rejected.model_dump_json(),
+            schema=_citing(self.schemas["repair"], len(source.places)),
         )
 
     def verification(
         self, source: Numbered, title: str, claims: Sequence[_CitedClaim], feedback: str,
     ) -> GenerationRequest:
+        asked = _numbered(claims)
         return self.request(
             "verification", feedback, passages_json=source.as_json, title_json=_json(title),
-            claims_json=_json({
-                number: claim.model_dump() for number, claim in zip(_numbers(claims), claims, strict=True)
-            }), schema=_each(self.schemas["verification"], _numbers(claims)),
+            claims_json=_json({number: claim.model_dump() for number, claim in asked.items()}),
+            schema=_judging(self.schemas["verification"], asked),
         )
 
 
@@ -363,11 +352,10 @@ class _IndexBuild:
             rest = rest[size:]
 
     def batch_fits(self, ids: tuple[str, ...]) -> bool:
-        """Whether the section's requests fit: verification and repair also hold what the summary answered."""
+        """Whether the section's requests fit: the verification also holds what the summary answered."""
         source, answer = self.numbered(ids), self.settings.max_output_tokens
         return all(fits(self.runtime, request, self.settings.context_window, reserve=reserve) for request, reserve in (
-            (self.requests.summary(source, ""), 0), (self.requests.repair(source, (), ""), answer),
-            (self.requests.verification(source, "", (), ""), answer),
+            (self.requests.summary(source, ""), 0), (self.requests.verification(source, "", (), ""), answer),
         ))
 
     def numbered(self, ids: tuple[str, ...]) -> Numbered:
@@ -453,21 +441,15 @@ class _IndexBuild:
         written = _new(draft.claims, seen := set())
         title_supported, kept, rejected = self.sift(source, draft.title, written)
         for _ in range(self.settings.max_attempts - 1):
-            size = _longest(rejected, lambda run: self.fits(self.requests.repair(source, run, "")))
-            if not size:  # none is left, or none can be shown with the passages
+            again = _new(filter(None, (self.repair(source, claim) for claim in rejected)), seen)
+            if not again:
                 break
             try:
-                answer = checked_output(
-                    self.runtime, self.settings, partial(self.requests.repair, source, rejected[:size]), _Repair,
-                )
-                again = _new((
-                    answer.claims[name] for name in _names(rejected[:size]) if name in answer.claims
-                ), seen)
-                title, accepted, again = self.sift(source, draft.title, again)
+                title, accepted, rejected = self.sift(source, draft.title, again)
             except ModelOutputError:  # what was verified before stays
                 break
             title_supported = title if title_supported is None else title_supported
-            kept, rejected = [*kept, *accepted], [*again, *rejected[size:]]
+            kept += accepted
         if not kept:
             raise ModelOutputError(
                 f"summary failed after {self.settings.max_attempts} attempts: verification rejected every claim"
@@ -481,6 +463,15 @@ class _IndexBuild:
             )),
             dropped_claims=max(0, len(written) - len(kept)),
         )
+
+    def repair(self, source: Numbered, rejected: _CitedClaim) -> _CitedClaim | None:
+        """The claim written again, None when that fails or does not fit: it is then left out, and the others stay."""
+        try:
+            return checked_output(
+                self.runtime, self.settings, partial(self.requests.repair, source, rejected), _CitedClaim,
+            )
+        except (ModelOutputError, InputBudgetError):
+            return None
 
     def sift(
         self, source: Numbered, title: str, claims: Sequence[_CitedClaim],
@@ -497,7 +488,7 @@ class _IndexBuild:
                 continue
             verdict = self.verify(source, title, cited[:size])
             title_supported = verdict.title_supported and title_supported is not False
-            for number, claim in zip(_numbers(cited[:size]), cited, strict=False):
+            for number, claim in _numbered(cited[:size]).items():
                 (kept if verdict.claims[number] else rejected).append(claim)
             cited = cited[size:]
         return title_supported, kept, rejected
@@ -528,7 +519,7 @@ class _IndexBuild:
 
     def verify(self, source: Numbered, title: str, claims: Sequence[_CitedClaim]) -> _Verdict:
         def check(verdict: _Verdict) -> None:
-            if verdict.claims.keys() != set(_numbers(claims)):
+            if verdict.claims.keys() != _numbered(claims).keys():
                 raise ModelOutputError(f"judge each claim once, under its number, from 1 to {len(claims)}")
 
         return checked_output(

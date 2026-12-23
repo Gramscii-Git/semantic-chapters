@@ -68,20 +68,19 @@ class Numbered:
     passages: dict[str, Passage]
     places: tuple[tuple[str, int, int], ...]  # the passage of each sentence, and where the sentence lies in it
 
-    def shown(self, numbers: Sequence[int]) -> dict[str, str]:
-        """These sentences under their numbers, line breaks as spaces."""
-        shown = {}
-        for number in self.known(numbers):
-            chunk_id, start, end = self.places[number - 1]
-            shown[str(number)] = " ".join(self.passages[chunk_id].text[start:end].split())
-        return shown
-
     @property
     def as_json(self) -> str:
-        """One object for each passage, its keys the numbers of its sentences."""
+        return self.around(())
+
+    def around(self, numbers: Sequence[int]) -> str:
+        """One object for each passage that holds one of these sentences, or for all when none does. Its keys are the
+        numbers of its sentences; line breaks are shown as spaces."""
+        wanted = {self.places[number - 1][0] for number in self.known(numbers)} or self.passages.keys()
         shown: dict[str, dict[str, str]] = {}
-        for number, text in self.shown(range(1, len(self.places) + 1)).items():
-            shown.setdefault(self.places[int(number) - 1][0], {})[number] = text
+        for number, (chunk_id, start, end) in enumerate(self.places, start=1):
+            if chunk_id in wanted:
+                text = self.passages[chunk_id].text[start:end]
+                shown.setdefault(chunk_id, {})[str(number)] = " ".join(text.split())
         return json.dumps(list(shown.values()), ensure_ascii=False, separators=(",", ":"))
 
     def known(self, numbers: Sequence[int]) -> tuple[int, ...]:
