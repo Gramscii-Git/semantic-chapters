@@ -3,6 +3,7 @@ import re
 import socket
 import time
 import unittest
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 from unittest import mock
@@ -95,6 +96,18 @@ class EndpointTest(unittest.TestCase):
         self.assertEqual(
             [body["add_special"] for path, body in server.calls if path == "/tokenize"], [False, False, True, False],
         )
+
+    def test_the_verifier_answers_both_checks_of_a_claim(self):
+        def chat(path, body):
+            return 200, {"choices": [{"message": {"content": "{}"}, "finish_reason": "stop"}]}
+
+        with Server(chat) as server:
+            config = settings(server.base)
+            verifier = config.verification.model_copy(update={"url": server.base + "/verifier"})
+            runtime = http_runtime(config.model_copy(update={"verification": verifier}))
+            for task in ("summary", "verification", "recheck"):
+                runtime.generate(replace(REQUEST, task=task))
+        self.assertEqual([path for path, _ in server.calls], ["/v1/chat/completions", "/verifier", "/verifier"])
 
     def test_a_text_longer_than_the_embedder_reads_is_counted_and_refused_only_when_sent(self):
         def short(path, body):

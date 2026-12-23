@@ -20,7 +20,7 @@ from pydantic import (
     model_validator,
 )
 
-from .generation import GenerationRequest, ModelOutputError, Runtime
+from .generation import VERIFYING, GenerationRequest, ModelOutputError, Runtime
 from .index import Record, Text
 
 # busy or unreachable: a later attempt may not get them. Not any 500: a provider such as Regolo answers it to refuse an
@@ -165,7 +165,7 @@ def http_runtime(
     windows: dict[str, int] = {}  # each server's advertised context, by its tokenize URL
 
     def chat_endpoint(request: GenerationRequest) -> Endpoint:
-        return config.verification if request.task == "verification" else config.generation
+        return config.verification if request.task in VERIFYING else config.generation
 
     def generate(request: GenerationRequest) -> str:
         endpoint = chat_endpoint(request)

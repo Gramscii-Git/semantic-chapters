@@ -14,6 +14,7 @@ from pydantic import Field, StrictBool, StrictInt, TypeAdapter
 from .checkpoint import Checkpoint, open_checkpoint
 from .clustering import Grouping, group_passages, unit_vectors
 from .generation import (
+    VERIFYING,
     GenerationRequest,
     InputBudgetError,
     ModelOutputError,
@@ -40,7 +41,7 @@ from .index import (
 )
 from .sentences import Numbered, numbered
 
-STAGE_FORMAT = 5  # what a saved stage holds: raise it when a stage of this version could mislead another
+STAGE_FORMAT = 6  # what a saved stage holds: raise it when a stage of this version could mislead another
 # the settings a saved stage depends on; the others say how hard to try, how to pack and what to do on failure, and may
 # change between the runs of one checkpoint
 STAGE_SETTINGS = frozenset({"keyword_limit", "chunks_per_keyword", "min_quote_length", "claim_embeddings"})
@@ -81,6 +82,10 @@ class _Verdict(Record):
 
     title_supported: StrictBool
     claims: dict[str, StrictBool]
+
+
+class _Recheck(Record):
+    established: StrictBool
 
 
 def _json(value) -> str:
@@ -219,6 +224,9 @@ class _Requests:
             "keywords": load_prompt("chapter_keywords.md", common | {"summary_json", "keyword_limit"}),
             "title": load_prompt("chapter_title.md", common | {"summary_json"}),
             "verification": load_prompt("verify_summary.md", common | {"title_json", "claims_json", "passages_json"}),
+            "recheck": load_prompt(
+                "recheck_claim.md", {"source_language", "output_language", "passages_json", "claim"},
+            ),
         }
         self.schemas = {
             "summary": _Draft.model_json_schema(),
@@ -226,13 +234,14 @@ class _Requests:
             "keywords": _KeywordResponse.model_json_schema(),
             "title": _TitleResponse.model_json_schema(),
             "verification": _Verdict.model_json_schema(),
+            "recheck": _Recheck.model_json_schema(),
         }
         self.schemas["keywords"]["properties"]["keywords"]["maxItems"] = settings.keyword_limit
 
     def request(
         self, task: str, feedback: str, *, schema: dict | None = None, **fields: str | int,
     ) -> GenerationRequest:
-        model = self.models["verification_model" if task == "verification" else "generation_model"]
+        model = self.models["verification_model" if task in VERIFYING else "generation_model"]
         return GenerationRequest(
             model=model, task=task, prompt=self.prompts[task].format(**self.context, feedback=feedback, **fields),
             schema=schema or self.schemas[task], max_output_tokens=self.settings.max_output_tokens,
@@ -261,6 +270,10 @@ class _Requests:
             claims_json=_json({number: claim.model_dump() for number, claim in asked.items()}),
             schema=_judging(self.schemas["verification"], asked),
         )
+
+
+    def recheck(self, source: Numbered, claim: _CitedClaim, feedback: str) -> GenerationRequest:
+        return self.request("recheck", feedback, passages_json=source.around(claim.sentences), claim=claim.text)
 
 
 def build_index(
@@ -497,8 +510,8 @@ class _IndexBuild:
     def sift(
         self, source: Numbered, title: str, claims: Sequence[_CitedClaim],
     ) -> tuple[bool | None, list[_CitedClaim], list[_CitedClaim]]:
-        """Whether the verifier accepts the title, None when it was not asked; the claims it accepts; and those it
-        rejects, or that cite no sentence of the section."""
+        """Whether the verifier accepts the title, None when it was not asked; the claims it accepts, together with
+        others or alone; and those it rejects both times, or that cite no sentence of the section."""
         cited = [claim for claim in claims if source.known(claim.sentences)]
         kept, rejected = [], [claim for claim in claims if not source.known(claim.sentences)]
         title_supported = None
@@ -510,9 +523,19 @@ class _IndexBuild:
             verdict = self.verify(source, title, cited[:size])
             title_supported = verdict.title_supported and title_supported is not False
             for number, claim in _numbered(cited[:size]).items():
-                (kept if verdict.claims[number] else rejected).append(claim)
+                (kept if verdict.claims[number] or self.established(source, claim) else rejected).append(claim)
             cited = cited[size:]
         return title_supported, kept, rejected
+
+    def established(self, source: Numbered, claim: _CitedClaim) -> bool:
+        """Whether the passages a rejected claim cites establish it, asked about that claim alone: a small model that
+        judges a title and many claims at once rejects true ones, at times all of them."""
+        try:
+            return checked_output(
+                self.runtime, self.settings, partial(self.requests.recheck, source, claim), _Recheck,
+            ).established
+        except ModelOutputError:
+            return False
 
     def retitle(self, source: Numbered, rejected: str, claims: Sequence[_CitedClaim]) -> str:
         """A title written from the verified claims, which the verifier accepts with as many of them as one request

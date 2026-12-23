@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.9.0
+
+A build started with 0.8.0 is finished with 0.8.0: 0.9.0 refuses its checkpoint as written by another version. The index
+keeps its form.
+
+- A claim the verifier rejects is asked about again alone, with the passages it cites and a shorter question, and is
+  written again only when it is rejected there too. A small model that judges a title and many claims at once rejects
+  true ones, at times all of them: on the summary of Istat's Rapporto annuale 2026, with Qwen3.5 9B, 33 of the 62
+  claims rejected were true by our reading. Asked alone it accepts 32 of these 33, 1 of 22 wrong ones, 5 of 7 doubtful
+  ones, and none of the 27 altered claims of `bench/compare`.
+- On that report the index holds 244 claims instead of 231, with 2 dropped instead of 16, for 133 requests instead of
+  128: 61 are the new short ones, and 26 claims are written again instead of 72.
+- `GenerationRequest.task` has a new value, `recheck`, which goes to the verification model: a runtime of your own that
+  chooses the model by task must send it there. `VERIFYING` in `generation` names the two.
+
 ## 0.8.0
 
 A build started with 0.7.0 is finished with 0.7.0: 0.8.0 refuses its checkpoint as written by another version. The index
