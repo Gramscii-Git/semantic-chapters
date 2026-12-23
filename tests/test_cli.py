@@ -1,4 +1,6 @@
 import json
+import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -11,7 +13,8 @@ from typing import ClassVar
 from test_index import DOCUMENT, PASSAGES, SETTINGS, Provider
 
 from semantic_chapters import TopicIndex, build_index
-from semantic_chapters.__main__ import BuildInput
+from semantic_chapters.__main__ import BuildInput, _write
+from semantic_chapters.build import EMBED_BATCH
 from semantic_chapters.endpoints import RuntimeSettings, http_runtime
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -26,6 +29,7 @@ class ModelServer(BaseHTTPRequestHandler):
             text = request["messages"][0]["content"] if "messages" in request else request["prompt"]
             response = {"count": len(text.split()), "max_model_len": 1024 if self.path == "/tokenize" else 6}
         elif self.path == "/v1/embeddings":
+            assert request["input"]  # as llama.cpp, which refuses an empty request
             self.embedded.extend(request["input"])
             response = {"data": [
                 {"index": i, "embedding": [1, 0]} for i in reversed(range(len(request["input"])))
@@ -39,11 +43,11 @@ class ModelServer(BaseHTTPRequestHandler):
             if contract["name"] == "summary":
                 content = {"title": "Fatigue testing", "claims": [{
                     "text": "The sample completed the test.",
-                    "evidence": [{"chunk_id": " row ", "quote": "The sample completed the test."}],
+                    "sentences": [1],
                 }]}
             elif contract["name"] == "verification":
                 assert request["temperature"] == 0
-                content = {"title_supported": True, "unsupported_claims": []}
+                content = {"title_supported": True, "claims": {"1": True}}
             else:
                 content = {"keywords": ["fatigue"]}
             response = {"choices": [{"message": {"content": json.dumps(content)}}]}
@@ -73,6 +77,28 @@ class CommandTest(unittest.TestCase):
 
     def test_embed_adds_a_vector_to_each_passage_and_names_one_too_long(self):
         self.served(self.exercise_embed)
+
+    def test_embed_sends_no_empty_request_when_the_longest_passage_is_alone_in_its_batch(self):
+        self.served(self.exercise_embed_alone)
+
+    @unittest.skipUnless(os.name == "posix", "permissions are POSIX modes")
+    def test_an_output_is_readable_as_any_new_file_and_keeps_its_permissions_when_written_again(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / "topics.json"
+            for umask, mode in ((0o022, 0o644), (0o077, 0o600)):
+                before = os.umask(umask)
+                try:
+                    _write(output, "{}")
+                finally:
+                    os.umask(before)
+                self.assertEqual(stat.S_IMODE(output.stat().st_mode), mode)
+                output.unlink()
+            _write(output, "{}")
+            output.chmod(0o640)
+            _write(output, '{"again": true}')
+            self.assertEqual(stat.S_IMODE(output.stat().st_mode), 0o640)
+            self.assertEqual(output.read_text(encoding="utf-8"), '{"again": true}')
+            self.assertEqual(list(Path(temporary).iterdir()), [output])  # no temporary file stays
 
     def served(self, exercise):
         with tempfile.TemporaryDirectory() as temporary, ThreadingHTTPServer(("127.0.0.1", 0), ModelServer) as server:
@@ -209,6 +235,20 @@ class CommandTest(unittest.TestCase):
         text.write_text(json.dumps(payload), encoding="utf-8")
         self.assertNotIn("passage", self.failure("embed", text, "--runtime", directory / "closed.json",
                                                  "--output", output))
+
+    def exercise_embed_alone(self, directory: Path, port: int):
+        runtime, _ = self.inputs(directory, port)
+        text, output = directory / "text.json", directory / "passages.json"
+        for count in (1, EMBED_BATCH + 1):
+            with self.subTest(passages=count):
+                texts = [f"Passage {number}." for number in range(count - 1)] + ["The longest passage of them all."]
+                text.write_text(json.dumps({"passages": [
+                    {"chunk_id": str(number), "text": item} for number, item in enumerate(texts)
+                ]}), encoding="utf-8")
+                ModelServer.embedded.clear()
+                result = self.command("embed", text, "--runtime", runtime, "--output", output)
+                self.assertEqual(result, {"output": str(output), "passages": count, "dimension": 2})
+                self.assertEqual(sorted(ModelServer.embedded), sorted(texts))  # each passage is paid for once
 
     def exercise_cli(self, directory: Path, port: int):
         runtime, data = self.inputs(directory, port)

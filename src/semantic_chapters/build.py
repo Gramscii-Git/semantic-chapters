@@ -2,15 +2,14 @@
 
 import hashlib
 import json
-import re
-import unicodedata
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from copy import deepcopy
 from functools import partial
 from pathlib import Path
 from typing import Annotated
 
 import numpy as np
-from pydantic import Field, StrictBool, TypeAdapter
+from pydantic import Field, StrictBool, StrictInt, TypeAdapter
 
 from .checkpoint import Checkpoint, open_checkpoint
 from .clustering import Grouping, group_passages, unit_vectors
@@ -25,12 +24,12 @@ from .generation import (
 )
 from .index import (
     Claim,
+    Count,
     Document,
     GroundedSummary,
     IndexSettings,
     Keyword,
     Passage,
-    Positive,
     Reassignment,
     Record,
     Section,
@@ -39,16 +38,15 @@ from .index import (
     TopicIndex,
     encode_vector,
 )
+from .sentences import Numbered, numbered
 
-_HYPHENATION = re.compile(r"-[^\S\n]*\n\s*(?=(\d)?)")  # a hyphen that ends a line, and the digit after it if any
-_SET_APART = re.compile(r"-\s+(?=\d)")  # a minus sign or a range's dash with spaces before its digit
-_WORD_HYPHEN = re.compile(r"-(?!\d)")  # a hyphen or dash, unless it is a minus sign or joins a digit
-STAGE_FORMAT = 3  # what a saved stage holds: raise it when a stage of this version could mislead another
+STAGE_FORMAT = 4  # what a saved stage holds: raise it when a stage of this version could mislead another
 # the settings a saved stage depends on; the others say how hard to try, how to pack and what to do on failure, and may
 # change between the runs of one checkpoint
 STAGE_SETTINGS = frozenset({"keyword_limit", "chunks_per_keyword", "min_quote_length", "claim_embeddings"})
 EMBED_BATCH = 32  # texts sent to the embedder in one request
-NAMED_CLAIMS, NAMED_LENGTH = 5, 120  # how many failed claims a feedback names, and the characters it shows of each
+CITED = 6  # sentences a claim may cite: one that needs more is not a single claim
+SHOWN = 120  # characters of a rejected title that a feedback shows
 
 
 class _KeywordResponse(Record):
@@ -59,48 +57,62 @@ class _TitleResponse(Record):
     title: Text
 
 
+class _CitedClaim(Record):
+    """A claim as the model writes it. The JSON schema asks for one to CITED sentences the section has; an answer that
+    breaks this is still read, so that one claim without a citation does not lose the others."""
+
+    text: Text
+    sentences: tuple[StrictInt, ...]
+
+
+class _Draft(Record):
+    title: Text
+    claims: Annotated[tuple[_CitedClaim, ...], Field(min_length=1)]
+
+
+class _Verified(Record):
+    summary: GroundedSummary
+    dropped_claims: Count
+
+
 class _Verdict(Record):
+    """Whether the passages establish the title and each claim, under its number. A list of the unsupported numbers is
+    shorter, but a small model runs on with it: 14, 15, 16 and so on, past claims it would accept one by one."""
+
     title_supported: StrictBool
-    unsupported_claims: tuple[Positive, ...]
+    claims: dict[str, StrictBool]
 
 
 def _json(value) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
-def _comparable(text: str) -> str:
-    """Text as a quote and its chunk are compared: in Unicode compatibility form, every quotation mark as ", every
-    hyphen, dash and minus sign as -, without invisible formatting characters, without the line break that follows a
-    hyphen, without the hyphens and dashes not followed by a digit, and each other run of whitespace as one space. So
-    a PDF's "cognitive\u00adonly" or "identi-\nfied" match what a reader writes, while "-5%" stays apart from "5%"."""
-    marks = []
-    for char in unicodedata.normalize("NFKC", text):
-        kind = unicodedata.category(char)
-        if kind == "Pd" or char in "\u00ad\u2212":  # the soft hyphen is a visible hyphen in much extracted text
-            marks.append("-")
-        elif kind != "Cf":
-            marks.append('"' if kind in ("Pi", "Pf") or char in "'\"" else char)
-    joined = _HYPHENATION.sub(lambda line_end: "-" if line_end[1] else "", "".join(marks))
-    return " ".join(_WORD_HYPHEN.sub("", _SET_APART.sub("-", joined)).split())
-
-
 def _shown(text: str) -> str:
-    return json.dumps(text if len(text) <= NAMED_LENGTH else text[:NAMED_LENGTH].rstrip() + "...", ensure_ascii=False)
+    return json.dumps(text if len(text) <= SHOWN else text[:SHOWN].rstrip() + "...", ensure_ascii=False)
 
 
-def _named(numbers: list[int], claims: Sequence[Claim]) -> tuple[str, bool]:
-    """The claims of these numbers, each once with the start of its text, and whether they are several: the answer
-    they belong to is not in the next request, so a number alone would name nothing."""
-    unique = list(dict.fromkeys(numbers))
-    names = [f"{number} ({_shown(claims[number - 1].text)})" for number in unique[:NAMED_CLAIMS]]
-    more = f" and {len(unique) - NAMED_CLAIMS} more" if len(unique) > NAMED_CLAIMS else ""
-    return f"{'claim' if len(unique) == 1 else 'claims'} {', '.join(names)}{more}", len(unique) > 1
+def _citing(schema: dict, sentences: int) -> dict:
+    """The schema of an answer whose claims cite sentences numbered up to `sentences`."""
+    limited = deepcopy(schema)
+    claim = limited["$defs"]["_CitedClaim"] if "$defs" in limited else limited
+    claim["properties"]["sentences"].update(
+        minItems=1, maxItems=CITED, items={"type": "integer", "minimum": 1, "maximum": sentences},
+    )
+    return limited
 
 
-def _numbered(numbers: list[int], claims: Sequence[Claim], one: str, many: str) -> str:
-    """One problem of the named claims: `one` speaks of a single claim, `many` of several."""
-    names, several = _named(numbers, claims)
-    return f"{names} {many if several else one}"
+def _judging(schema: dict, claims: dict[str, _CitedClaim]) -> dict:
+    """The schema of a verdict that answers for each of the claims, none left out."""
+    limited = deepcopy(schema)
+    limited["properties"]["claims"] = {
+        "type": "object", "properties": {number: {"type": "boolean"} for number in claims}, "required": list(claims),
+        "additionalProperties": False,
+    }
+    return limited
+
+
+def _numbered(claims: Sequence[_CitedClaim]) -> dict[str, _CitedClaim]:
+    return {str(number): claim for number, claim in enumerate(claims, start=1)}
 
 
 def _distinct(terms: Sequence[str], limit: int) -> tuple[str, ...]:
@@ -109,6 +121,16 @@ def _distinct(terms: Sequence[str], limit: int) -> tuple[str, ...]:
     for term in terms:
         unique.setdefault(term.casefold(), term)
     return tuple(unique.values())[:limit]
+
+
+def _new(claims: Iterable[_CitedClaim], seen: set[_CitedClaim]) -> list[_CitedClaim]:
+    """The claims not seen before, which are from now on: one written again as it was would be rejected again."""
+    fresh = []
+    for claim in claims:
+        if (key := _CitedClaim(text=claim.text.casefold(), sentences=claim.sentences)) not in seen:
+            seen.add(key)
+            fresh.append(claim)
+    return fresh
 
 
 def _longest(items: Sequence, fits: Callable[[Sequence], bool]) -> int:
@@ -193,23 +215,51 @@ class _Requests:
         common = set(self.context) | {"feedback"}
         self.prompts = {
             "summary": load_prompt("chapter_summary.md", common | {"passages_json"}),
+            "repair": load_prompt("chapter_repair.md", common | {"passages_json", "claim_json"}),
             "keywords": load_prompt("chapter_keywords.md", common | {"summary_json", "keyword_limit"}),
             "title": load_prompt("chapter_title.md", common | {"summary_json"}),
-            "verification": load_prompt("verify_summary.md", common | {"summary_json", "passages_json"}),
+            "verification": load_prompt("verify_summary.md", common | {"title_json", "claims_json", "passages_json"}),
         }
         self.schemas = {
-            "summary": GroundedSummary.model_json_schema(),
+            "summary": _Draft.model_json_schema(),
+            "repair": _CitedClaim.model_json_schema(),
             "keywords": _KeywordResponse.model_json_schema(),
             "title": _TitleResponse.model_json_schema(),
             "verification": _Verdict.model_json_schema(),
         }
         self.schemas["keywords"]["properties"]["keywords"]["maxItems"] = settings.keyword_limit
 
-    def request(self, task: str, feedback: str, **fields: str | int) -> GenerationRequest:
+    def request(
+        self, task: str, feedback: str, *, schema: dict | None = None, **fields: str | int,
+    ) -> GenerationRequest:
         model = self.models["verification_model" if task == "verification" else "generation_model"]
         return GenerationRequest(
             model=model, task=task, prompt=self.prompts[task].format(**self.context, feedback=feedback, **fields),
-            schema=self.schemas[task], max_output_tokens=self.settings.max_output_tokens,
+            schema=schema or self.schemas[task], max_output_tokens=self.settings.max_output_tokens,
+        )
+
+    def summary(self, source: Numbered, feedback: str) -> GenerationRequest:
+        return self.request(
+            "summary", feedback, passages_json=source.as_json,
+            schema=_citing(self.schemas["summary"], len(source.places)),
+        )
+
+    def repair(self, source: Numbered, rejected: _CitedClaim, feedback: str) -> GenerationRequest:
+        """One claim for each request, with the passages it cites, or all when it cites none: a small model given
+        several claims, or more text than they need, writes the passages again in place of the claims."""
+        return self.request(
+            "repair", feedback, passages_json=source.around(rejected.sentences), claim_json=rejected.model_dump_json(),
+            schema=_citing(self.schemas["repair"], len(source.places)),
+        )
+
+    def verification(
+        self, source: Numbered, title: str, claims: Sequence[_CitedClaim], feedback: str,
+    ) -> GenerationRequest:
+        asked = _numbered(claims)
+        return self.request(
+            "verification", feedback, passages_json=source.as_json, title_json=_json(title),
+            claims_json=_json({number: claim.model_dump() for number, claim in asked.items()}),
+            schema=_judging(self.schemas["verification"], asked),
         )
 
 
@@ -302,27 +352,18 @@ class _IndexBuild:
             rest = rest[size:]
 
     def batch_fits(self, ids: tuple[str, ...]) -> bool:
-        passages = self.source_json(ids)
-        summary = self.requests.request("summary", "", passages_json=passages)
-        verification = self.requests.request("verification", "", passages_json=passages, summary_json="")
-        return fits(self.runtime, summary, self.settings.context_window) and fits(
-            self.runtime, verification, self.settings.context_window, reserve=self.settings.max_output_tokens,
-        )
+        """Whether the section's requests fit: the verification also holds what the summary answered."""
+        source, answer = self.numbered(ids), self.settings.max_output_tokens
+        return all(fits(self.runtime, request, self.settings.context_window, reserve=reserve) for request, reserve in (
+            (self.requests.summary(source, ""), 0), (self.requests.verification(source, "", (), ""), answer),
+        ))
 
-    def source_json(self, ids: tuple[str, ...]) -> str:
-        return _json([{"chunk_id": item, "text": self.passages[item].text} for item in ids])
+    def numbered(self, ids: tuple[str, ...]) -> Numbered:
+        return numbered([self.passages[item] for item in ids], self.settings.min_quote_length)
 
     def section(self, key: str, ids: tuple[str, ...], saved: Checkpoint) -> Section:
-        passages = self.source_json(ids)
         try:
-            draft = saved.remember(
-                f"{key}:verified", GroundedSummary,
-                lambda: checked_output(
-                    self.runtime, self.settings,
-                    lambda feedback: self.requests.request("summary", feedback, passages_json=passages),
-                    GroundedSummary, lambda value: self.verify(value, ids, passages),
-                ),
-            )
+            verified = saved.remember(f"{key}:verified", _Verified, lambda: self.summarize(ids))
         except ModelOutputError as error:
             if self.settings.unverified == "stop":
                 raise
@@ -331,6 +372,7 @@ class _IndexBuild:
                 summary=None, unverified=str(error), embedding=tuple(unit_vectors([mean], 1)[0]), chunk_ids=ids,
                 keywords=(),
             )
+        draft = verified.summary
         summary_json = _json({"title": draft.title, "claims": [claim.text for claim in draft.claims]})
         terms = _distinct(saved.remember(
             f"{key}:keywords", _KeywordResponse,
@@ -365,6 +407,7 @@ class _IndexBuild:
         ) if self.settings.claim_embeddings else None
         return Section(
             summary=draft, embedding=tuple(whole), chunk_ids=ids, keywords=tuple(keywords), claim_embeddings=claims,
+            dropped_claims=verified.dropped_claims,
         )
 
     def embeddable(self, text: str) -> bool:
@@ -390,92 +433,98 @@ class _IndexBuild:
     def cut(self, line: str) -> tuple[str, str]:
         return _cut(self.runtime, self.settings.embedding_context_window, line)
 
-    def verify(self, summary: GroundedSummary, ids: tuple[str, ...], passages: str) -> GroundedSummary | None:
-        """Nothing when the summary passes; the summary under a new title when the verifier rejected only its title.
-        Otherwise ModelOutputError, which has the summary written again."""
-        member_ids, shortest = set(ids), self.settings.min_quote_length
-        unquoted, short = [], []
-        for number, claim in enumerate(summary.claims, start=1):
-            for evidence in claim.evidence:
-                quote = _comparable(evidence.quote)
-                if not quote or evidence.chunk_id not in member_ids:  # nothing left to find, or no chunk to find it in
-                    unquoted.append(number)
-                    continue
-                source = _comparable(self.passages[evidence.chunk_id].text)
-                if quote not in source:
-                    unquoted.append(number)
-                elif len(quote) < shortest and quote != source:
-                    short.append(number)
-        problems = [
-            *([_numbered(unquoted, summary.claims, "requires a verbatim quote from its cited source chunk",
-                         "require verbatim quotes from their cited source chunks")] if unquoted else []),
-            *([_numbered(short, summary.claims,
-                         f"requires a quote of at least {shortest} characters, or its whole chunk",
-                         f"require quotes of at least {shortest} characters, or their whole chunks")] if short else []),
-        ]
-        if problems:
-            raise ModelOutputError("; ".join(problems))
+    def summarize(self, ids: tuple[str, ...]) -> _Verified:
+        """The title and claims the verifier accepts. Only the claims it rejects are written again, and those it still
+        rejects after `max_attempts` are left out: ModelOutputError only when none is accepted."""
+        source = self.numbered(ids)
+        draft = checked_output(self.runtime, self.settings, partial(self.requests.summary, source), _Draft)
+        written = _new(draft.claims, seen := set())
+        title_supported, kept, rejected = self.sift(source, draft.title, written)
+        for _ in range(self.settings.max_attempts - 1):
+            again = _new(filter(None, (self.repair(source, claim) for claim in rejected)), seen)
+            if not again:
+                break
+            try:
+                title, accepted, rejected = self.sift(source, draft.title, again)
+            except ModelOutputError:  # what was verified before stays
+                break
+            title_supported = title if title_supported is None else title_supported
+            kept += accepted
+        if not kept:
+            raise ModelOutputError(
+                f"summary failed after {self.settings.max_attempts} attempts: verification rejected every claim"
+            )
+        kept = list({claim.text.casefold(): claim for claim in kept}.values())
+        kept.sort(key=lambda claim: source.known(claim.sentences))  # as the passages stand
+        title = draft.title if title_supported else self.retitle(source, draft.title, kept)
+        return _Verified(
+            summary=GroundedSummary(title=title, claims=tuple(
+                Claim(text=claim.text, evidence=source.evidence(claim.sentences)) for claim in kept
+            )),
+            dropped_claims=max(0, len(written) - len(kept)),
+        )
 
-        def batch_fits(claims: Sequence[Claim]) -> bool:
-            request = self.verification_request(summary.title, tuple(claims), passages, "")
-            return fits(self.runtime, request, self.settings.context_window)
+    def repair(self, source: Numbered, rejected: _CitedClaim) -> _CitedClaim | None:
+        """The claim written again, None when that fails or does not fit: it is then left out, and the others stay."""
+        try:
+            return checked_output(
+                self.runtime, self.settings, partial(self.requests.repair, source, rejected), _CitedClaim,
+            )
+        except (ModelOutputError, InputBudgetError):
+            return None
 
-        claims, checked, title_supported, unsupported = summary.claims, 0, True, []
-        while claims:
-            size = _longest(claims, batch_fits)
-            if not size:
-                raise ModelOutputError("a claim and its evidence exceed the verification budget; shorten them")
-            verdict = self.verify_batch(summary.title, claims[:size], passages)
-            title_supported = title_supported and verdict.title_supported
-            unsupported += [checked + index for index in verdict.unsupported_claims]
-            checked, claims = checked + size, claims[size:]
-        rejected = [
-            *([f"the title {_shown(summary.title)}"] if not title_supported else []),
-            *([_numbered(unsupported, summary.claims, "as unsupported by its evidence",
-                         "as unsupported by their evidence")] if unsupported else []),
-        ]
-        if rejected and not unsupported:  # the verified claims are kept, and only the title is written again
-            return self.retitle(summary, passages, f"verification rejected {rejected[0]}")
-        if rejected:
-            raise ModelOutputError(f"verification rejected {' and '.join(rejected)}")
-        return None
+    def sift(
+        self, source: Numbered, title: str, claims: Sequence[_CitedClaim],
+    ) -> tuple[bool | None, list[_CitedClaim], list[_CitedClaim]]:
+        """Whether the verifier accepts the title, None when it was not asked; the claims it accepts; and those it
+        rejects, or that cite no sentence of the section."""
+        cited = [claim for claim in claims if source.known(claim.sentences)]
+        kept, rejected = [], [claim for claim in claims if not source.known(claim.sentences)]
+        title_supported = None
+        while cited:
+            size = self.verifiable(source, title, cited)
+            if not size:  # it is alone too long for a request
+                rejected.append(cited.pop(0))
+                continue
+            verdict = self.verify(source, title, cited[:size])
+            title_supported = verdict.title_supported and title_supported is not False
+            for number, claim in _numbered(cited[:size]).items():
+                (kept if verdict.claims[number] else rejected).append(claim)
+            cited = cited[size:]
+        return title_supported, kept, rejected
 
-    def retitle(self, summary: GroundedSummary, passages: str, feedback: str) -> GroundedSummary:
-        """The summary under a title written from its verified claims, which the verifier accepts with as many of the
-        claims as one request holds."""
-        claims_json = _json([claim.text for claim in summary.claims])
-        size = _longest(summary.claims, lambda run: fits(
-            self.runtime, self.verification_request(summary.title, tuple(run), passages, ""),
-            self.settings.context_window,
-        ))
+    def retitle(self, source: Numbered, rejected: str, claims: Sequence[_CitedClaim]) -> str:
+        """A title written from the verified claims, which the verifier accepts with as many of them as one request
+        holds. When it accepts none, the shortest of the claims: a verified statement is never lost for its title."""
+        texts = _json([claim.text for claim in claims])
 
         def check(answer: _TitleResponse) -> None:
-            if not self.verify_batch(answer.title, summary.claims[:size], passages).title_supported:
+            size = self.verifiable(source, answer.title, claims)  # a longer title leaves room for fewer
+            if not size:
+                raise ModelOutputError(f"the title {_shown(answer.title)} exceeds the verification budget; shorten it")
+            if not self.verify(source, answer.title, claims[:size]).title_supported:
                 raise ModelOutputError(f"verification rejected the title {_shown(answer.title)}")
 
-        title = checked_output(
-            self.runtime, self.settings,
-            lambda shown: self.requests.request("title", shown, summary_json=claims_json),
-            _TitleResponse, check, feedback=feedback,
-        ).title
-        return GroundedSummary(title=title, claims=summary.claims)
+        try:
+            return checked_output(
+                self.runtime, self.settings, partial(self.requests.request, "title", summary_json=texts),
+                _TitleResponse, check, feedback=f"verification rejected the title {_shown(rejected)}",
+            ).title
+        except ModelOutputError:
+            return min((claim.text for claim in claims), key=len)
 
-    def verification_request(
-        self, title: str, claims: tuple[Claim, ...], passages: str, feedback: str,
-    ) -> GenerationRequest:
-        candidate = GroundedSummary(title=title, claims=claims)
-        return self.requests.request(
-            "verification", feedback, summary_json=candidate.model_dump_json(), passages_json=passages,
-        )
+    def verifiable(self, source: Numbered, title: str, claims: Sequence[_CitedClaim]) -> int:
+        """How many of the first claims one verification request holds under this title."""
+        return _longest(claims, lambda run: self.fits(self.requests.verification(source, title, run, "")))
 
-    def verify_batch(self, title: str, claims: tuple[Claim, ...], passages: str) -> _Verdict:
-        def check_indices(verdict: _Verdict) -> None:
-            indices = verdict.unsupported_claims
-            if len(set(indices)) != len(indices) or any(index > len(claims) for index in indices):
-                raise ModelOutputError("return unique one-based claim indices from the candidate")
+    def verify(self, source: Numbered, title: str, claims: Sequence[_CitedClaim]) -> _Verdict:
+        def check(verdict: _Verdict) -> None:
+            if verdict.claims.keys() != _numbered(claims).keys():
+                raise ModelOutputError(f"judge each claim once, under its number, from 1 to {len(claims)}")
 
         return checked_output(
-            self.runtime, self.settings,
-            lambda feedback: self.verification_request(title, claims, passages, feedback),
-            _Verdict, check_indices,
+            self.runtime, self.settings, partial(self.requests.verification, source, title, claims), _Verdict, check,
         )
+
+    def fits(self, request: GenerationRequest) -> bool:
+        return fits(self.runtime, request, self.settings.context_window)

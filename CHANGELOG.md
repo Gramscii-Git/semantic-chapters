@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.7.0
+
+A build started with 0.6.1 is finished with 0.6.1: 0.7.0 refuses its checkpoint as written by another version. An index
+built before 0.7.0 is read as it is; one built with 0.7.0 is not read by 0.6.1.
+
+- The model cites sentences by number and no longer copies quotes. The build numbers the sentences of each passage and
+  copies the cited ones from it, so a quote is verbatim by construction and a summary no longer fails for a misquote.
+  Evidence keeps its form in the index, a chunk ID and a quote; the quotes are now whole sentences.
+- A rejected claim no longer throws away the others. Those the verifier accepts are kept, only the rejected ones are
+  written again, one request for each with the passages it cites, and those still rejected after `max_attempts` are left
+  out and counted in the section's `dropped_claims` and in the build command's report. A section fails only when none of
+  its claims is accepted.
+- The verifier reads the numbered sentences and answers for each claim, instead of listing the unsupported ones. With 20
+  to 31 claims in a request, Qwen3.5 9B ran on with that list through consecutive numbers: it refused 21 of 50 true
+  claims and accepted 7 of 27 altered ones. Asked this way it refuses 1 and accepts 1.
+- On that model, with 2,048 output tokens, four sections of the bench are all verified at the first attempt; 0.6.1
+  verifies one of them. `bench/compare` repeats the comparison. Neither measures search.
+- A title rejected on every attempt gives way to the shortest verified claim, instead of having the summary written
+  again.
+- `min_quote_length` is now the length under which a sentence is joined to the next.
+- The summary's prompt asks for claims about every passage, each understood without the others, and for the output
+  language, as those of the title and the keywords did.
+- `embed` no longer fails on an input of one passage, or on any whose longest passage is alone in its batch of 32: it
+  sent the embedder an empty request, which llama.cpp refuses.
+- An output file gets the permissions of any new file, instead of being readable by its owner alone; a file written
+  again keeps its own, so one written by an earlier version stays closed until its permissions are changed.
+- A new title longer than the rejected one no longer stops the build when the context is almost full: it is verified
+  with the claims that fit beside it, and a title that leaves room for none is asked again shorter.
+
 ## 0.6.1
 
 A build started with 0.6.0 is finished with 0.6.0: its prompts change, and 0.6.1 refuses its checkpoint.
