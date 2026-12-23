@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from .index import IndexSettings, Record
 
 T = TypeVar("T", bound=Record)
+VERIFYING = frozenset({"verification", "recheck"})  # the tasks of the verification model
 _FENCE = re.compile(r"\A```(?:json)?[ \t]*\r?\n(.*?)\r?\n```\Z", re.IGNORECASE | re.DOTALL)
 
 

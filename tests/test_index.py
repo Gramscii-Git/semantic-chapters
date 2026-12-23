@@ -102,6 +102,8 @@ class Provider:
             return _rejected(request)  # as it was
         if request.task == "verification":
             return Verdict()(request)
+        if request.task == "recheck":
+            return '{"established": false}'
         if request.task == "title":
             return '{"title": "Retitled protocol"}'
         return '{"keywords": ["stress test"]}' if "Endurance protocol" in request.prompt else '{"keywords": ["VAT"]}'
@@ -526,6 +528,26 @@ class TopicIndexTest(unittest.TestCase):
                          ["There was a setup.", "The sample withstood 40 cycles."])
         self.assertEqual(section.dropped_claims, 1)
         self.assertEqual(self.provider.events["repair"], SETTINGS.max_attempts - 1)
+
+    def test_a_rejected_claim_the_verifier_accepts_alone_is_kept_as_it_is(self):
+        self.provider.overrides["summary"] = [_answer(
+            ("There was a setup.", 1), ("It withstood 40 cycles.", 2), ("The sample broke.", 2), ("It sang.",),
+        )]
+        self.provider.overrides["verification"] = [Verdict(1, 2, 3)]
+        self.provider.overrides["recheck"] = [
+            '{"established": true}', '{"established": true}', *["not JSON"] * SETTINGS.max_attempts,
+        ]
+        section = self.build().topics[0].sections[0]
+        self.assertEqual([claim.text for claim in section.summary.claims],
+                         ["There was a setup.", "It withstood 40 cycles."])
+        self.assertEqual(section.dropped_claims, 2)
+        rechecks = self.provider.requests["recheck"]
+        self.assertEqual({request.model for request in rechecks}, {"verifier"})
+        # each with the passage it cites, and never one that cites none
+        self.assertIn('JSON:\n[{"2":"The sample withstood 40 cycles."}]\n\nClaim:\nIt withstood', rechecks[1].prompt)
+        self.assertEqual(len(rechecks), 2 + SETTINGS.max_attempts)
+        self.assertEqual([json.loads(_rejected(request))["text"] for request in self.provider.requests["repair"]],
+                         ["It sang.", "The sample broke."])
 
     def test_a_repair_that_fails_keeps_what_was_verified(self):
         self.provider.overrides["summary"] = [_answer(
