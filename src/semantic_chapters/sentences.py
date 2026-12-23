@@ -11,7 +11,7 @@ LONGEST = 400  # characters of a numbered sentence: a longer one is cut where it
 _END = re.compile(
     r"""[.!?\u2026]+["'\u2019\u201d\u00bb)\]]*(?=\s+\S)"""  # a full stop with its closing marks, then a space
     r"|[\u3002\uff01\uff1f]+[\u300d\u300f\u201d\uff09]*"  # Chinese and Japanese put no space after theirs
-    r"|(?=\n[^\S\n]*\n)|(?=\n\s*(?:[-*\u2022]|\d{1,3}[.)])\s)"  # a blank line, or the next item of a list
+    r"|(?=\n[^\S\n]*\n)|(?=\n\s*(?:[-*\u2022]|\d{1,3}\.|\w{1,3}\))\s)"  # a blank line, or the next item of a list
 )
 _PAUSES = tuple(map(re.compile, (r"\n", r"[;:\uff1b]\s*", r"[,\uff0c\u3001]\s*", r"\s")))  # the best first
 _ABBREVIATION = re.compile(  # what a full stop follows without ending a sentence: an initial, U.S., e.g., and titles

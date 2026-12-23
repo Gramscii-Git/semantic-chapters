@@ -1,13 +1,23 @@
 # Changelog
 
-## Unreleased
+## 0.7.0
 
-A build started with 0.6.1 can be finished with this version: what its checkpoint holds is kept as it was verified.
+A build started with 0.6.1 is finished with 0.6.1: 0.7.0 refuses its checkpoint as written by another version. An index
+built before 0.7.0 is read as it is; one built with 0.7.0 is not read by 0.6.1.
 
+- The model cites sentences by number and no longer copies quotes. The build numbers the sentences of each passage and
+  copies the cited ones from it, so a quote is verbatim by construction and a summary no longer fails for a misquote.
+  Evidence keeps its form in the index, a chunk ID and a quote; the quotes are now whole sentences.
+- A rejected claim no longer throws away the others. Those the verifier accepts are kept, only the rejected ones are
+  written again, and those still rejected after `max_attempts` are left out and counted in the section's
+  `dropped_claims` and in the build command's report. A section fails only when none of its claims is accepted.
+- A title rejected on every attempt gives way to the shortest verified claim, instead of having the summary written
+  again.
+- `min_quote_length` is now the length under which a sentence is joined to the next.
+- The summary's prompt asks for the output language, as those of the title and the keywords did, and for claims about
+  every passage.
 - `embed` no longer fails on an input of one passage, or on any whose longest passage is alone in its batch of 32: it
   sent the embedder an empty request, which llama.cpp refuses.
-- A quote that cuts a word or a number is refused: "5% of patients" passed as a verbatim quote of "15% of patients",
-  and "effective" of "ineffective". The feedback asks for whole words. No quote of the published bench is refused.
 - An output file gets the permissions of any new file, instead of being readable by its owner alone; a file written
   again keeps its own, so one written by an earlier version stays closed until its permissions are changed.
 - A new title longer than the rejected one no longer stops the build when the context is almost full: it is verified

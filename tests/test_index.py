@@ -423,8 +423,9 @@ class TopicIndexTest(unittest.TestCase):
 
     def test_claims_cite_numbered_sentences_and_their_quotes_are_copied_from_the_passages(self):
         passages = (
-            Passage(chunk_id="a", embedding=(1, 0, 0), text="The sample\nwithstood \u201cforty\u201d cycles. It was then"
-                                                            " in-\nspected twice. No crack was found."),
+            Passage(chunk_id="a", embedding=(1, 0, 0), text=(
+                "The sample\nwithstood \u201cforty\u201d cycles. It was then in-\nspected twice. No crack was found."
+            )),
             Passage(chunk_id="b", embedding=(1, 0, .1), text="A second sample failed at 20 \u2103. It had been bent."),
         )
         self.provider.overrides["summary"] = [_answer(
