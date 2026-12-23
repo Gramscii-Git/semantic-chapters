@@ -1,7 +1,7 @@
 """Build small documents with the installed version of the package on a local llama-server, and log every request.
 
     python compare.py build  --label 0.6.1 --out results
-    python compare.py build  --label 0.7-c --prompt prompts/c.md --out results
+    python compare.py build  --label 0.7 --out results
     python compare.py verify --label 0.7 --out results
     python compare.py report --out results
 """

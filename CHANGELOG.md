@@ -11,11 +11,13 @@ built before 0.7.0 is read as it is; one built with 0.7.0 is not read by 0.6.1.
 - A rejected claim no longer throws away the others. Those the verifier accepts are kept, only the rejected ones are
   written again, and those still rejected after `max_attempts` are left out and counted in the section's
   `dropped_claims` and in the build command's report. A section fails only when none of its claims is accepted.
+- The verifier reads the numbered sentences and answers for each claim, instead of listing the unsupported ones. With 20
+  to 31 claims in a request, Qwen3.5 9B ran on with that list through consecutive numbers and refused true claims.
 - A title rejected on every attempt gives way to the shortest verified claim, instead of having the summary written
   again.
 - `min_quote_length` is now the length under which a sentence is joined to the next.
-- The summary's prompt asks for the output language, as those of the title and the keywords did, and for claims about
-  every passage.
+- The summary's prompt asks for claims about every passage, each understood without the others, and for the output
+  language, as those of the title and the keywords did.
 - `embed` no longer fails on an input of one passage, or on any whose longest passage is alone in its batch of 32: it
   sent the embedder an empty request, which llama.cpp refuses.
 - An output file gets the permissions of any new file, instead of being readable by its owner alone; a file written

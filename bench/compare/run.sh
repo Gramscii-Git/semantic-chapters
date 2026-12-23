@@ -18,8 +18,6 @@ for _ in $(seq 120); do curl -sf "$url/health" >/dev/null 2>&1 && break; kill -0
 curl -sf "$url/health" >/dev/null
 cd "$work"
 "$work/new/bin/python" "$here/compare.py" verify --label 0.7 --out "$out" --url "$url"
-for prompt in a c d; do
-  "$work/new/bin/python" "$here/compare.py" build --label "0.7-$prompt" --prompt "$here/prompts/$prompt.md" --out "$out" --url "$url"
-done
+"$work/new/bin/python" "$here/compare.py" build --label 0.7 --out "$out" --url "$url"
 "$work/old/bin/python" "$here/compare.py" build --label 0.6.1 --out "$out" --url "$url"
 "$work/new/bin/python" "$here/compare.py" report --out "$out" | tee "$out/report.txt"
