@@ -117,9 +117,8 @@ def ask(arguments, group: str) -> None:
     claims, saved = [_CitedClaim(text=claim["text"], sentences=claim["sentences"]) for claim in case["claims"]
                      if arguments.action == "verify" or claim["altered"]], {}
     if arguments.action == "repair":
-        saved["asked"] = [claim.text for claim in claims]
-        written = json.loads(runtime.generate(requests.repair(source, claims, "")))["claims"]
-        saved["written"] = [written[str(number)] for number in range(1, len(claims) + 1)]
+        saved["asked"] = [claim.model_dump() for claim in claims]
+        saved["written"] = list(json.loads(runtime.generate(requests.repair(source, claims, "")))["claims"].values())
         claims = [_CitedClaim.model_validate_json(json.dumps(claim)) for claim in saved["written"]]
     saved["answer"] = json.loads(runtime.generate(requests.verification(source, case["title"], claims, "")))["claims"]
     out.write_text(json.dumps({"label": arguments.label, "group": group, **saved}, ensure_ascii=False), "utf-8")
@@ -174,8 +173,12 @@ def report(arguments) -> None:
         print(f"verifier {label}: altered claims refused {refused} of {altered}, true claims refused {lost} of {true}")
     repaired = [json.loads(path.read_text("utf-8")) for path in sorted(arguments.out.glob("repair-*.json"))]
     if repaired:
-        answers = [answer for saved in repaired for answer in saved["answer"].values()]
-        print(f"repair: {sum(answers)} of {len(answers)} altered claims written again and accepted")
+        # a true sentence on something else is accepted too: a claim written again rests on a sentence the first cited
+        rows = [row for saved in repaired
+                for row in zip(saved["asked"], saved["written"], saved["answer"].values(), strict=True)]
+        same = [accepted and not {*asked["sentences"]}.isdisjoint(written["sentences"])
+                for asked, written, accepted in rows]
+        print(f"repair: {sum(same)} of {len(same)} altered claims written again on the same sentence and accepted")
 
 
 if __name__ == "__main__":

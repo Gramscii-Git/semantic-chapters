@@ -56,7 +56,7 @@ def _answer(*claims: tuple, title: str = "Endurance protocol") -> str:
 def _repair(*claims: tuple) -> str:
     """Claims written again, given as the number of the rejected one, their text and the sentences they cite."""
     return json.dumps({"claims": {
-        number: {"text": text, "sentences": cited} for number, text, *cited in claims
+        f"claim {number}": {"text": text, "sentences": cited} for number, text, *cited in claims
     }})
 
 
@@ -406,8 +406,8 @@ class TopicIndexTest(unittest.TestCase):
         self.assertIn("Retitled protocol", self.provider.requests["verification"][1].prompt)
 
     def test_a_new_title_longer_than_the_rejected_one_does_not_stop_the_build(self):
-        settings = SETTINGS.model_copy(update={"context_window": 236, "max_output_tokens": 40})
-        for words, titles in ((60, 1), (70, 2)):  # one of the two claims fits beside the new title, then none does
+        settings = SETTINGS.model_copy(update={"context_window": 265, "max_output_tokens": 40})
+        for words, titles in ((90, 1), (100, 2)):  # one of the two claims fits beside the new title, then none does
             with self.subTest(words=words):
                 self.provider = Provider()
                 self.checkpoint = self.checkpoint.with_name(f"{words}.sqlite")
@@ -487,11 +487,15 @@ class TopicIndexTest(unittest.TestCase):
         self.assertEqual(self.provider.events["repair"], 1)
         request = self.provider.requests["repair"][0]
         # with the claims that cite no sentence of the section, which the verifier was never asked about
-        self.assertEqual({number: claim["text"] for number, claim in _claims(request.prompt).items()}, {
-            "1": "It was red.", "2": "It sang.", "3": "The sample broke.", "4": "It was blue.",
-            "5": "There was a method.",
+        asked = _claims(request.prompt)
+        self.assertEqual({name: claim["text"] for name, claim in asked.items()}, {
+            "claim 1": "It was red.", "claim 2": "It sang.", "claim 3": "The sample broke.", "claim 4": "It was blue.",
+            "claim 5": "There was a method.",
         })
-        self.assertEqual(request.schema["properties"]["claims"]["required"], ["1", "2", "3", "4", "5"])
+        self.assertEqual([claim["sentences"] for claim in asked.values()][1:4], [
+            {}, {"2": "The sample withstood 40 cycles."}, {"1": "Method and test setup."},
+        ])
+        self.assertEqual(request.schema["properties"]["claims"]["required"], list(asked))
         self.assertEqual(request.schema["$defs"]["_CitedClaim"]["properties"]["sentences"]["items"]["maximum"], 2)
         first, second = (_claims(request.prompt) for request in self.provider.requests["verification"][:2])
         self.assertNotIn("It was red.", [claim["text"] for claim in first.values()])
@@ -533,10 +537,10 @@ class TopicIndexTest(unittest.TestCase):
     def test_claims_are_verified_in_batches_that_fit_and_rejected_by_their_own_number(self):
         rows = [f"Row {i} of the table reports that batch {i} passed the endurance trial." for i in range(8)]
         passages = (Passage(chunk_id="t", text=" ".join(rows), embedding=(1, 0, 0)),)
-        claims = [f"Batch {i} passed the endurance trial that the table reports in its rows." for i in range(8)]
+        claims = [f"Batch {i} passed the endurance trial" + " of the table" * 6 for i in range(8)]
         self.provider.overrides["summary"] = [_answer(*((text, i + 1) for i, text in enumerate(claims)))]
         self.provider.overrides["verification"] = [Verdict(), Verdict(1)]
-        settings = SETTINGS.model_copy(update={"context_window": 370, "max_output_tokens": 60})
+        settings = SETTINGS.model_copy(update={"context_window": 420, "max_output_tokens": 60})
         index = build_index(passages, document=DOCUMENT, settings=settings, runtime=self.provider.runtime(),
                             checkpoint=self.checkpoint)
         first, second = (_claims(request.prompt) for request in self.provider.requests["verification"][:2])
@@ -597,7 +601,7 @@ class TopicIndexTest(unittest.TestCase):
             )
             for i in range(5)
         )
-        settings = SETTINGS.model_copy(update={"context_window": 290, "max_output_tokens": 45})
+        settings = SETTINGS.model_copy(update={"context_window": 340, "max_output_tokens": 45})
         index = build_index(
             passages, document=DOCUMENT, settings=settings, runtime=self.provider.runtime(), checkpoint=self.checkpoint,
         )
@@ -606,7 +610,7 @@ class TopicIndexTest(unittest.TestCase):
         self.assertEqual(index.topics[0].chunk_ids, tuple(str(i) for i in range(5)))
         for requests in self.provider.requests.values():
             for request in requests:
-                self.assertLessEqual(self.provider.count(request) + request.max_output_tokens, 290)
+                self.assertLessEqual(self.provider.count(request) + request.max_output_tokens, 340)
 
     def test_the_topic_title_comes_from_the_section_closest_in_direction_whatever_its_size(self):
         passages = (  # one long passage off the topic's direction makes a section alone, as a page of references does
@@ -614,7 +618,7 @@ class TopicIndexTest(unittest.TestCase):
             Passage(chunk_id=" method ", text="Method and test setup.", embedding=(1, .6, 0)),
             Passage(chunk_id="result", text="The sample withstood 40 cycles.", embedding=(1, -.6, 0)),
         )
-        settings = SETTINGS.model_copy(update={"max_topics": 1, "context_window": 427})
+        settings = SETTINGS.model_copy(update={"max_topics": 1, "context_window": 455})
         index = build_index(passages, document=DOCUMENT, settings=settings, runtime=self.provider.runtime(),
                             checkpoint=self.checkpoint)
         topic = index.topics[0]

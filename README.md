@@ -64,7 +64,12 @@ The model cites sentences and does not copy them. The build numbers the sentence
 
 A separate verification call reads the title and the claims, each with the numbers of its sentences, beside the same numbered passages, and answers for every claim whether those sentences establish it. The claims it accepts are kept. Only those it rejects are written again, each new claim in the place of a rejected one, up to `max_attempts` attempts in all; the claims it still rejects are left out, and the section counts them in `dropped_claims`, as the build command does for the whole index. When it rejects the title, a new one is written from the verified claims and verified; when it accepts none of the new ones, the shortest verified claim is the title.
 
-Verification is model-assisted, and its accuracy depends on the models and documents. On the 0.6.0 build of the real example below, 24 verified claims changed one at a time (a number, a name, a negation, an added fact) were each rejected, and the 8 sections asked about as built, which it had accepted before, were all accepted again, by the same model, prompt and sampling the build uses. Choose the generation model on your own documents.
+Verification is model-assisted, and its accuracy depends on the models and documents. Two measures on a small model, Qwen3.5 9B (Q4_K_M, llama.cpp, temperature 0), with passages of the article below; [`bench/compare`](https://github.com/Gramscii-Git/semantic-chapters/tree/main/bench/compare) repeats them:
+
+- Of 77 claims, 27 were altered (a number, a name, a negation, a qualification). The verifier rejected 26 of the 27 and 1 of the 50 true ones; asked as 0.6.1 asks, it rejected 20 and 21.
+- Four groups of three passages, with at most 2,048 tokens for an answer: 0.7.0 verified all four sections at the first attempt, with 109 claims and 5,599 tokens written; 0.6.1 verified one, with 13 claims and 19,470 tokens, since 7 of its 11 summaries, which copy their quotes, reached the limit.
+
+They say how reliably an index is built, not how well it is searched. Choose the generation model on your own documents.
 
 A section none of whose claims the verifier accepts in `max_attempts` attempts stops the build (`"unverified": "stop"`, the default). With `"unverified": "mark"` in the settings the build goes on: that section keeps its chunk IDs, holds no summary or keywords, states why in `unverified`, and is found by the mean of its chunks' embeddings. A topic takes the title of its verified section whose passages point, on average, closest to the topic's own (by cosine, so a section of one passage has no head start); a topic none of whose sections could be verified has no title. The build command reports the number of `unverified_sections`, `claims` and `dropped_claims`.
 
@@ -72,7 +77,7 @@ Each successful verified summary, keyword extraction, section, and topic is pers
 
 ## A real example
 
-Wikipedia's article [Italy](https://en.wikipedia.org/w/index.php?title=Italy&oldid=1390298233) (revision of 8 December 2026, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)), its body without notes and references, is cut into 74 passages that never cross a top-level heading. With plain EmbeddingGemma vectors from llama-server (mean pooling, no task prompt), and Qwen4-35B-A3B (UD-Q4_K_XL, with a multilingual adapter) writing and verifying the summaries through llama.cpp on a Mac, the index holds eight topics, all 16 sections verified. We asked for at most 8 (`max_topics` 8): the silhouette is 0.093 and the count is at the limit, so the limit chose it; under `max_topics` 6 the same passages give two topics.
+Wikipedia's article [Italy](https://en.wikipedia.org/w/index.php?title=Italy&oldid=1390298233) (revision of 8 December 2026, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)), its body without notes and references, is cut into 74 passages that never cross a top-level heading. With plain EmbeddingGemma vectors from llama-server (mean pooling, no task prompt), and Qwen4-35B-A3B (UD-Q4_K_XL, with a multilingual adapter) writing and verifying the summaries through llama.cpp on a Mac, the index holds eight topics, all 16 sections verified. It was built with 0.6.1, which had the model copy its quotes: a build with 0.7.0 quotes whole sentences. We asked for at most 8 (`max_topics` 8): the silhouette is 0.093 and the count is at the limit, so the limit chose it; under `max_topics` 6 the same passages give two topics.
 
 | Topic | Title | Passages | Sections |
 |---|---|---|---|
