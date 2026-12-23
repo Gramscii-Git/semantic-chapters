@@ -43,7 +43,7 @@ class ModelServer(BaseHTTPRequestHandler):
             if contract["name"] == "summary":
                 content = {"title": "Fatigue testing", "claims": [{
                     "text": "The sample completed the test.",
-                    "evidence": [{"chunk_id": " row ", "quote": "The sample completed the test."}],
+                    "sentences": [1],
                 }]}
             elif contract["name"] == "verification":
                 assert request["temperature"] == 0

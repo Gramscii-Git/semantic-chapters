@@ -20,6 +20,7 @@ from .clustering import unit_vectors
 
 Text = Annotated[str, StringConstraints(strict=True, strip_whitespace=True, min_length=1)]
 Positive = Annotated[int, Field(gt=0, strict=True)]
+Count = Annotated[int, Field(ge=0, strict=True)]
 Component = Annotated[float, Field(strict=True, allow_inf_nan=False)]
 Similarity = Annotated[Component, Field(ge=-1, le=1)]
 Embedding = Annotated[tuple[Component, ...], Field(min_length=1)]
@@ -84,7 +85,7 @@ class IndexSettings(Record):
     embedding_context_window: Positive
     min_size: Positive | None = None
     max_size: Positive | None = None
-    min_quote_length: Positive = 16  # characters a quote needs, unless it is its whole chunk
+    min_quote_length: Positive = 16  # characters a quote holds at least: a shorter sentence is joined to the next
     unverified: Literal["stop", "mark"] = "stop"  # what a section whose summary cannot be verified does to the build
     claim_embeddings: StrictBool = True  # store a vector for each claim, which claim search needs
 
@@ -123,6 +124,7 @@ class Section(Record):
     unverified: Text | None = None  # why it has no summary
     # one encoded vector for each claim, in order (encode_vector); None when the index does not store them
     claim_embeddings: tuple[Text, ...] | None = None
+    dropped_claims: Count = 0  # claims of its summary left out because the verifier kept rejecting them
 
     @model_validator(mode="after")
     def check_verification(self) -> Self:

@@ -2,15 +2,14 @@
 
 import hashlib
 import json
-import re
-import unicodedata
 from collections.abc import Callable, Iterator, Sequence
+from copy import deepcopy
 from functools import partial
 from pathlib import Path
 from typing import Annotated
 
 import numpy as np
-from pydantic import Field, StrictBool, TypeAdapter
+from pydantic import Field, StrictBool, StrictInt, TypeAdapter
 
 from .checkpoint import Checkpoint, open_checkpoint
 from .clustering import Grouping, group_passages, unit_vectors
@@ -25,6 +24,7 @@ from .generation import (
 )
 from .index import (
     Claim,
+    Count,
     Document,
     GroundedSummary,
     IndexSettings,
@@ -39,21 +39,15 @@ from .index import (
     TopicIndex,
     encode_vector,
 )
+from .sentences import Numbered, numbered
 
-_HYPHENATION = re.compile(r"-[^\S\n]*\n\s*(?=(\d)?)")  # a hyphen that ends a line, and the digit after it if any
-_SET_APART = re.compile(r"-\s+(?=\d)")  # a minus sign or a range's dash with spaces before its digit
-_WORD_HYPHEN = re.compile(r"-(?!\d)")  # a hyphen or dash, unless it is a minus sign or joins a digit
-# a dash that parts two phrases, where a quote may begin or end: an em dash, a doubled hyphen, an en dash that no digit
-# follows, or a dash with spaces before a digit, such as a list's bullet
-_PARTING = re.compile(r"[\u2014\u2015]|-{2,}|[\u2012\u2013](?!\s*\d)|[-\u2010-\u2013\u2212][^\S\n]+(?=\d)")
-_NUMBER_BEFORE = re.compile(r"(?:\d[.,]?|-)\Z")  # what comes before a digit that does not begin its number
-_NUMBER_AFTER = re.compile(r"[-.,]?\d")  # what comes after a digit that does not end its number
-STAGE_FORMAT = 3  # what a saved stage holds: raise it when a stage of this version could mislead another
+STAGE_FORMAT = 4  # what a saved stage holds: raise it when a stage of this version could mislead another
 # the settings a saved stage depends on; the others say how hard to try, how to pack and what to do on failure, and may
 # change between the runs of one checkpoint
 STAGE_SETTINGS = frozenset({"keyword_limit", "chunks_per_keyword", "min_quote_length", "claim_embeddings"})
 EMBED_BATCH = 32  # texts sent to the embedder in one request
-NAMED_CLAIMS, NAMED_LENGTH = 5, 120  # how many failed claims a feedback names, and the characters it shows of each
+CITED = 6  # sentences a claim may cite: one that needs more is not a single claim
+SHOWN = 120  # characters of a rejected title that a feedback shows
 
 
 class _KeywordResponse(Record):
@@ -62,6 +56,28 @@ class _KeywordResponse(Record):
 
 class _TitleResponse(Record):
     title: Text
+
+
+class _CitedClaim(Record):
+    """A claim as the model writes it. The JSON schema asks for one to CITED sentences the section has; an answer that
+    breaks this is still read, so that one claim without a citation does not lose the others."""
+
+    text: Text
+    sentences: tuple[StrictInt, ...]
+
+
+class _Draft(Record):
+    title: Text
+    claims: Annotated[tuple[_CitedClaim, ...], Field(min_length=1)]
+
+
+class _Repair(Record):
+    claims: tuple[_CitedClaim, ...]
+
+
+class _Verified(Record):
+    summary: GroundedSummary
+    dropped_claims: Count
 
 
 class _Verdict(Record):
@@ -73,71 +89,17 @@ def _json(value) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
-def _comparable(text: str) -> str:
-    """Text as a quote and its chunk are compared: in Unicode compatibility form, every quotation mark as ", every
-    hyphen, dash and minus sign as -, without invisible formatting characters, without the line break that follows a
-    hyphen, without the hyphens and dashes not followed by a digit, and each other run of whitespace as one space. So
-    a PDF's "cognitive\u00adonly" or "identi-\nfied" match what a reader writes, while "-5%" stays apart from "5%"."""
-    marks = []
-    for char in unicodedata.normalize("NFKC", text):
-        kind = unicodedata.category(char)
-        if kind == "Pd" or char in "\u00ad\u2212":  # the soft hyphen is a visible hyphen in much extracted text
-            marks.append("-")
-        elif kind != "Cf":
-            marks.append('"' if kind in ("Pi", "Pf") or char in "'\"" else char)
-    joined = _HYPHENATION.sub(lambda line_end: "-" if line_end[1] else "", "".join(marks))
-    return " ".join(_WORD_HYPHEN.sub("", _SET_APART.sub("-", joined)).split())
-
-
-def _one_word(before: str, after: str) -> bool:
-    """Whether two neighbouring characters are letters of one word. Only letters that have a case tell: Chinese or
-    Thai is written without spaces, and Arabic joins a conjunction to its word. A capital after a small letter begins
-    another word, as in a heading that lost its line break."""
-    return all(char.lower() != char.upper() for char in (before, after)) and not (before.islower() and after.isupper())
-
-
-def _bounded(quote: str, source: str) -> bool:
-    """Whether the quote occurs in the source, both comparable, where it cuts neither a word nor a number."""
-    start = source.find(quote)
-    while start >= 0:
-        before, after = source[max(start - 2, 0):start], source[start + len(quote):][:2]
-        if not (
-            _one_word(before[-1:], quote[0]) or _one_word(quote[-1], after[:1])
-            or (quote[0].isdecimal() and _NUMBER_BEFORE.search(before))
-            or (quote[-1].isdecimal() and _NUMBER_AFTER.match(after))
-        ):
-            return True
-        start = source.find(quote, start + 1)
-    return False
-
-
-def _whole(quote: str, source: str) -> bool:
-    """Whether a quote its source holds begins and ends with whole words and numbers: "5% of patients" is not what
-    "15% of patients" says, nor "effective" what "ineffective" says. Comparable text joins the words around a dash, so
-    the two are also read with a space for each dash that parts phrases."""
-    readings = [(quote, source), tuple(
-        _PARTING.sub(" ", unicodedata.normalize("NFKC", text)) for text in (quote, source)
-    )]
-    return any(_bounded(_comparable(part), _comparable(text)) for part, text in readings)
-
-
 def _shown(text: str) -> str:
-    return json.dumps(text if len(text) <= NAMED_LENGTH else text[:NAMED_LENGTH].rstrip() + "...", ensure_ascii=False)
+    return json.dumps(text if len(text) <= SHOWN else text[:SHOWN].rstrip() + "...", ensure_ascii=False)
 
 
-def _named(numbers: list[int], claims: Sequence[Claim]) -> tuple[str, bool]:
-    """The claims of these numbers, each once with the start of its text, and whether they are several: the answer
-    they belong to is not in the next request, so a number alone would name nothing."""
-    unique = list(dict.fromkeys(numbers))
-    names = [f"{number} ({_shown(claims[number - 1].text)})" for number in unique[:NAMED_CLAIMS]]
-    more = f" and {len(unique) - NAMED_CLAIMS} more" if len(unique) > NAMED_CLAIMS else ""
-    return f"{'claim' if len(unique) == 1 else 'claims'} {', '.join(names)}{more}", len(unique) > 1
-
-
-def _numbered(numbers: list[int], claims: Sequence[Claim], one: str, many: str) -> str:
-    """One problem of the named claims: `one` speaks of a single claim, `many` of several."""
-    names, several = _named(numbers, claims)
-    return f"{names} {many if several else one}"
+def _citing(schema: dict, sentences: int) -> dict:
+    """The schema of an answer whose claims cite sentences numbered up to `sentences`."""
+    limited = deepcopy(schema)
+    limited["$defs"]["_CitedClaim"]["properties"]["sentences"].update(
+        minItems=1, maxItems=CITED, items={"type": "integer", "minimum": 1, "maximum": sentences},
+    )
+    return limited
 
 
 def _distinct(terms: Sequence[str], limit: int) -> tuple[str, ...]:
@@ -230,23 +192,29 @@ class _Requests:
         common = set(self.context) | {"feedback"}
         self.prompts = {
             "summary": load_prompt("chapter_summary.md", common | {"passages_json"}),
+            "repair": load_prompt("chapter_repair.md", common | {"passages_json", "claims_json"}),
             "keywords": load_prompt("chapter_keywords.md", common | {"summary_json", "keyword_limit"}),
             "title": load_prompt("chapter_title.md", common | {"summary_json"}),
             "verification": load_prompt("verify_summary.md", common | {"summary_json", "passages_json"}),
         }
         self.schemas = {
-            "summary": GroundedSummary.model_json_schema(),
+            "summary": _Draft.model_json_schema(),
+            "repair": _Repair.model_json_schema(),
             "keywords": _KeywordResponse.model_json_schema(),
             "title": _TitleResponse.model_json_schema(),
             "verification": _Verdict.model_json_schema(),
         }
         self.schemas["keywords"]["properties"]["keywords"]["maxItems"] = settings.keyword_limit
 
-    def request(self, task: str, feedback: str, **fields: str | int) -> GenerationRequest:
+    def request(
+        self, task: str, feedback: str, *, sentences: int | None = None, **fields: str | int,
+    ) -> GenerationRequest:
         model = self.models["verification_model" if task == "verification" else "generation_model"]
+        schema = self.schemas[task]
         return GenerationRequest(
             model=model, task=task, prompt=self.prompts[task].format(**self.context, feedback=feedback, **fields),
-            schema=self.schemas[task], max_output_tokens=self.settings.max_output_tokens,
+            schema=schema if sentences is None else _citing(schema, sentences),
+            max_output_tokens=self.settings.max_output_tokens,
         )
 
 
@@ -339,27 +307,23 @@ class _IndexBuild:
             rest = rest[size:]
 
     def batch_fits(self, ids: tuple[str, ...]) -> bool:
-        passages = self.source_json(ids)
-        summary = self.requests.request("summary", "", passages_json=passages)
-        verification = self.requests.request("verification", "", passages_json=passages, summary_json="")
-        return fits(self.runtime, summary, self.settings.context_window) and fits(
-            self.runtime, verification, self.settings.context_window, reserve=self.settings.max_output_tokens,
-        )
+        """Whether the section's requests fit: verification and repair also hold what the summary answered."""
+        source, answer = self.numbered(ids), self.settings.max_output_tokens
+        return all(fits(self.runtime, request, self.settings.context_window, reserve=reserve) for request, reserve in (
+            (self.requests.request("summary", "", passages_json=source.as_json, sentences=len(source.places)), 0),
+            (self.repair_request(source, (), ""), answer),
+            (self.requests.request("verification", "", passages_json=self.source_json(ids), summary_json=""), answer),
+        ))
+
+    def numbered(self, ids: tuple[str, ...]) -> Numbered:
+        return numbered([self.passages[item] for item in ids], self.settings.min_quote_length)
 
     def source_json(self, ids: tuple[str, ...]) -> str:
         return _json([{"chunk_id": item, "text": self.passages[item].text} for item in ids])
 
     def section(self, key: str, ids: tuple[str, ...], saved: Checkpoint) -> Section:
-        passages = self.source_json(ids)
         try:
-            draft = saved.remember(
-                f"{key}:verified", GroundedSummary,
-                lambda: checked_output(
-                    self.runtime, self.settings,
-                    lambda feedback: self.requests.request("summary", feedback, passages_json=passages),
-                    GroundedSummary, lambda value: self.verify(value, ids, passages),
-                ),
-            )
+            verified = saved.remember(f"{key}:verified", _Verified, lambda: self.summarize(ids))
         except ModelOutputError as error:
             if self.settings.unverified == "stop":
                 raise
@@ -368,6 +332,7 @@ class _IndexBuild:
                 summary=None, unverified=str(error), embedding=tuple(unit_vectors([mean], 1)[0]), chunk_ids=ids,
                 keywords=(),
             )
+        draft = verified.summary
         summary_json = _json({"title": draft.title, "claims": [claim.text for claim in draft.claims]})
         terms = _distinct(saved.remember(
             f"{key}:keywords", _KeywordResponse,
@@ -402,6 +367,7 @@ class _IndexBuild:
         ) if self.settings.claim_embeddings else None
         return Section(
             summary=draft, embedding=tuple(whole), chunk_ids=ids, keywords=tuple(keywords), claim_embeddings=claims,
+            dropped_claims=verified.dropped_claims,
         )
 
     def embeddable(self, text: str) -> bool:
@@ -427,75 +393,106 @@ class _IndexBuild:
     def cut(self, line: str) -> tuple[str, str]:
         return _cut(self.runtime, self.settings.embedding_context_window, line)
 
-    def verify(self, summary: GroundedSummary, ids: tuple[str, ...], passages: str) -> GroundedSummary | None:
-        """Nothing when the summary passes; the summary under a new title when the verifier rejected only its title.
-        Otherwise ModelOutputError, which has the summary written again."""
-        member_ids, shortest = set(ids), self.settings.min_quote_length
-        unquoted, cut, short = [], [], []
-        for number, claim in enumerate(summary.claims, start=1):
-            for evidence in claim.evidence:
-                quote = _comparable(evidence.quote)
-                if not quote or evidence.chunk_id not in member_ids:  # nothing left to find, or no chunk to find it in
-                    unquoted.append(number)
-                    continue
-                text = self.passages[evidence.chunk_id].text
-                source = _comparable(text)
-                if quote not in source:
-                    unquoted.append(number)
-                elif not _whole(evidence.quote, text):
-                    cut.append(number)
-                elif len(quote) < shortest and quote != source:
-                    short.append(number)
-        problems = [
-            *([_numbered(unquoted, summary.claims, "requires a verbatim quote from its cited source chunk",
-                         "require verbatim quotes from their cited source chunks")] if unquoted else []),
-            *([_numbered(cut, summary.claims, "requires a quote that begins and ends with a whole word or number",
-                         "require quotes that begin and end with a whole word or number")] if cut else []),
-            *([_numbered(short, summary.claims,
-                         f"requires a quote of at least {shortest} characters, or its whole chunk",
-                         f"require quotes of at least {shortest} characters, or their whole chunks")] if short else []),
-        ]
-        if problems:
-            raise ModelOutputError("; ".join(problems))
+    def summarize(self, ids: tuple[str, ...]) -> _Verified:
+        """The title and claims the verifier accepts. Only the claims it rejects are written again, and those it still
+        rejects after `max_attempts` are left out: ModelOutputError only when none is accepted."""
+        source, passages = self.numbered(ids), self.source_json(ids)
+        draft = checked_output(
+            self.runtime, self.settings, lambda feedback: self.requests.request(
+                "summary", feedback, passages_json=source.as_json, sentences=len(source.places),
+            ), _Draft,
+        )
+        seen: set[str] = set()  # a claim written again as it was would be rejected again
 
-        claims, checked, title_supported, unsupported = summary.claims, 0, True, []
-        while claims:
-            size = self.verifiable(summary.title, claims, passages)
-            if not size:
-                raise ModelOutputError("a claim and its evidence exceed the verification budget; shorten them")
-            verdict = self.verify_batch(summary.title, claims[:size], passages)
-            title_supported = title_supported and verdict.title_supported
-            unsupported += [checked + index for index in verdict.unsupported_claims]
-            checked, claims = checked + size, claims[size:]
-        rejected = [
-            *([f"the title {_shown(summary.title)}"] if not title_supported else []),
-            *([_numbered(unsupported, summary.claims, "as unsupported by its evidence",
-                         "as unsupported by their evidence")] if unsupported else []),
-        ]
-        if rejected and not unsupported:  # the verified claims are kept, and only the title is written again
-            return self.retitle(summary, passages, f"verification rejected {rejected[0]}")
-        if rejected:
-            raise ModelOutputError(f"verification rejected {' and '.join(rejected)}")
-        return None
+        def new(claims: Sequence[_CitedClaim]) -> list[_CitedClaim]:
+            fresh = {claim.text.casefold() + _json(claim.sentences): claim for claim in claims}
+            fresh = {key: claim for key, claim in fresh.items() if key not in seen}
+            seen.update(fresh)
+            return list(fresh.values())
 
-    def retitle(self, summary: GroundedSummary, passages: str, feedback: str) -> GroundedSummary:
-        """The summary under a title written from its verified claims, which the verifier accepts with as many of the
-        claims as one request holds."""
-        claims_json = _json([claim.text for claim in summary.claims])
+        written = new(draft.claims)
+        title_supported, kept, rejected = self.sift(draft.title, written, source, passages)
+        for _ in range(self.settings.max_attempts - 1):
+            size = _longest(rejected, lambda run: fits(
+                self.runtime, self.repair_request(source, run, ""), self.settings.context_window,
+            ))
+            if not size:  # none is left, or none can be shown with the passages
+                break
+            try:
+                repaired = checked_output(
+                    self.runtime, self.settings,
+                    partial(self.repair_request, source, rejected[:size]), _Repair,
+                )
+                title, accepted, again = self.sift(draft.title, new(repaired.claims), source, passages)
+            except ModelOutputError:  # what was verified before stays
+                break
+            title_supported = title if title_supported is None else title_supported
+            kept, rejected = [*kept, *accepted], [*again, *rejected[size:]]
+        if not kept:
+            raise ModelOutputError(
+                f"summary failed after {self.settings.max_attempts} attempts: verification rejected every claim"
+            )
+        kept.sort(key=lambda pair: min(number for number in pair[0].sentences if number > 0))  # as the passages stand
+        claims = tuple({claim.text.casefold(): claim for _, claim in kept}.values())
+        title = draft.title if title_supported else self.retitle(draft.title, claims, passages)
+        return _Verified(
+            summary=GroundedSummary(title=title, claims=claims), dropped_claims=max(0, len(written) - len(claims)),
+        )
+
+    def sift(
+        self, title: str, drafts: Sequence[_CitedClaim], source: Numbered, passages: str,
+    ) -> tuple[bool | None, list[tuple[_CitedClaim, Claim]], list[_CitedClaim]]:
+        """Whether the verifier accepts the title, None when it was not asked; the claims it accepts, with the
+        sentences they cite as evidence; and those it rejects, or that cite no sentence of the section."""
+        cited, kept, rejected = [], [], []
+        for draft in drafts:
+            if evidence := source.evidence(draft.sentences):
+                cited.append((draft, Claim(text=draft.text, evidence=evidence)))
+            else:
+                rejected.append(draft)
+        title_supported = None
+        while cited:
+            claims = tuple(claim for _, claim in cited)
+            size = self.verifiable(title, claims, passages)
+            if not size:  # its evidence alone is too long for a request
+                rejected.append(cited.pop(0)[0])
+                continue
+            verdict = self.verify_batch(title, claims[:size], passages)
+            title_supported = verdict.title_supported and title_supported is not False
+            for number, pair in enumerate(cited[:size], start=1):
+                if number in verdict.unsupported_claims:
+                    rejected.append(pair[0])
+                else:
+                    kept.append(pair)
+            cited = cited[size:]
+        return title_supported, kept, rejected
+
+    def repair_request(self, source: Numbered, claims: Sequence[_CitedClaim], feedback: str) -> GenerationRequest:
+        return self.requests.request(
+            "repair", feedback, passages_json=source.as_json, sentences=len(source.places),
+            claims_json=_json([claim.model_dump() for claim in claims]),
+        )
+
+    def retitle(self, rejected: str, claims: tuple[Claim, ...], passages: str) -> str:
+        """A title written from the verified claims, which the verifier accepts with as many of them as one request
+        holds. When it accepts none, the shortest of the claims: a verified statement is never lost for its title."""
+        claims_json = _json([claim.text for claim in claims])
 
         def check(answer: _TitleResponse) -> None:
-            size = self.verifiable(answer.title, summary.claims, passages)  # a longer title leaves room for fewer
+            size = self.verifiable(answer.title, claims, passages)  # a longer title leaves room for fewer
             if not size:
                 raise ModelOutputError(f"the title {_shown(answer.title)} exceeds the verification budget; shorten it")
-            if not self.verify_batch(answer.title, summary.claims[:size], passages).title_supported:
+            if not self.verify_batch(answer.title, claims[:size], passages).title_supported:
                 raise ModelOutputError(f"verification rejected the title {_shown(answer.title)}")
 
-        title = checked_output(
-            self.runtime, self.settings,
-            lambda shown: self.requests.request("title", shown, summary_json=claims_json),
-            _TitleResponse, check, feedback=feedback,
-        ).title
-        return GroundedSummary(title=title, claims=summary.claims)
+        try:
+            return checked_output(
+                self.runtime, self.settings,
+                lambda shown: self.requests.request("title", shown, summary_json=claims_json),
+                _TitleResponse, check, feedback=f"verification rejected the title {_shown(rejected)}",
+            ).title
+        except ModelOutputError:
+            return min((claim.text for claim in claims), key=len)
 
     def verifiable(self, title: str, claims: Sequence[Claim], passages: str) -> int:
         """How many of the first claims one verification request holds under this title."""
