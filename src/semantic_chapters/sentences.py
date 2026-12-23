@@ -77,11 +77,15 @@ class Numbered:
             shown.setdefault(chunk_id, {})[str(number)] = " ".join(text.split())
         return json.dumps(list(shown.values()), ensure_ascii=False, separators=(",", ":"))
 
+    def known(self, numbers: Sequence[int]) -> tuple[int, ...]:
+        """The numbers some sentence has, each once and in order."""
+        return tuple(sorted({number for number in numbers if 1 <= number <= len(self.places)}))
+
     def evidence(self, numbers: Sequence[int]) -> tuple[Evidence, ...]:
         """The cited sentences as they stand in their passages, those that follow one another as one quote. A number
         no sentence has is passed over."""
         runs: list[list[int]] = []
-        for number in sorted({number for number in numbers if 1 <= number <= len(self.places)}):
+        for number in self.known(numbers):
             if runs and number == runs[-1][-1] + 1 and self.places[number - 1][0] == self.places[number - 2][0]:
                 runs[-1].append(number)
             else:

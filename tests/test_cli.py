@@ -47,7 +47,7 @@ class ModelServer(BaseHTTPRequestHandler):
                 }]}
             elif contract["name"] == "verification":
                 assert request["temperature"] == 0
-                content = {"title_supported": True, "unsupported_claims": []}
+                content = {"title_supported": True, "claims": {"1": True}}
             else:
                 content = {"keywords": ["fatigue"]}
             response = {"choices": [{"message": {"content": json.dumps(content)}}]}

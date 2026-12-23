@@ -35,7 +35,6 @@ PASSAGES = (
 )
 
 
-REJECTED = '{"title_supported": true, "unsupported_claims": [%s]}'
 MARK = SETTINGS.model_copy(update={"unverified": "mark"})
 
 
@@ -44,13 +43,33 @@ def _source(prompt: str) -> list[dict[str, str]]:
     return json.loads(prompt.split("Source passages as JSON:\n")[1].split("\n\nValidation feedback")[0])
 
 
-def _repair(*claims: tuple) -> dict:
-    """An answer's claims, each given as its text and the numbers of the sentences it cites."""
-    return {"claims": [{"text": text, "sentences": cited} for text, *cited in claims]}
+def _claims(prompt: str) -> dict[str, dict]:
+    """The claims a prompt ends with, under their numbers."""
+    return json.loads(prompt.rsplit("claims as JSON:\n", 1)[1])
 
 
 def _answer(*claims: tuple, title: str = "Endurance protocol") -> str:
-    return json.dumps({"title": title, **_repair(*claims)})
+    """A summary, its claims given as their text and the numbers of the sentences they cite."""
+    return json.dumps({"title": title, "claims": [{"text": text, "sentences": cited} for text, *cited in claims]})
+
+
+def _repair(*claims: tuple) -> str:
+    """Claims written again, given as the number of the rejected one, their text and the sentences they cite."""
+    return json.dumps({"claims": [
+        {"claim": number, "text": text, "sentences": cited} for number, text, *cited in claims
+    ]})
+
+
+class Verdict:
+    """What the verifier answers: every claim is supported but those of these numbers."""
+
+    def __init__(self, *rejected: int, title: bool = True):
+        self.rejected, self.title = rejected, title
+
+    def __call__(self, request) -> str:
+        return json.dumps({"title_supported": self.title, "claims": {
+            number: int(number) not in self.rejected for number in _claims(request.prompt)
+        }})
 
 
 class Provider:
@@ -68,7 +87,7 @@ class Provider:
             response = self.overrides[request.task].pop(0)
             if isinstance(response, Exception):
                 raise response
-            return response
+            return response(request) if isinstance(response, Verdict) else response
         if request.task == "summary":
             first = [next(iter(sentences.items())) for sentences in _source(request.prompt)]
             return _answer(
@@ -79,7 +98,7 @@ class Provider:
         if request.task == "repair":
             return '{"claims": []}'
         if request.task == "verification":
-            return '{"title_supported": true, "unsupported_claims": []}'
+            return Verdict()(request)
         if request.task == "title":
             return '{"title": "Retitled protocol"}'
         return '{"keywords": ["stress test"]}' if "Endurance protocol" in request.prompt else '{"keywords": ["VAT"]}'
@@ -373,7 +392,7 @@ class TopicIndexTest(unittest.TestCase):
         summaries = self.provider.events["summary"]
         self.provider = Provider()
         self.checkpoint.unlink()
-        self.provider.overrides["verification"] = ['{"title_supported": false, "unsupported_claims": []}']
+        self.provider.overrides["verification"] = [Verdict(title=False)]
         index = self.build()
         self.assertEqual(self.provider.events["summary"], summaries)  # no summary written again for a title
         self.assertEqual(self.provider.events["title"], 1)
@@ -387,13 +406,12 @@ class TopicIndexTest(unittest.TestCase):
         self.assertIn("Retitled protocol", self.provider.requests["verification"][1].prompt)
 
     def test_a_new_title_longer_than_the_rejected_one_does_not_stop_the_build(self):
-        rejected = '{"title_supported": false, "unsupported_claims": []}'
-        settings = SETTINGS.model_copy(update={"context_window": 210, "max_output_tokens": 40})
-        for words, titles in ((40, 1), (50, 2)):  # one of the two claims fits beside the new title, then none does
+        settings = SETTINGS.model_copy(update={"context_window": 225, "max_output_tokens": 40})
+        for words, titles in ((50, 1), (60, 2)):  # one of the two claims fits beside the new title, then none does
             with self.subTest(words=words):
                 self.provider = Provider()
                 self.checkpoint = self.checkpoint.with_name(f"{words}.sqlite")
-                self.provider.overrides["verification"] = [rejected]
+                self.provider.overrides["verification"] = [Verdict(title=False)]
                 self.provider.overrides["title"] = [json.dumps({"title": "Endurance " + "protocol " * words})]
                 index = self.build(settings)
                 self.assertEqual(self.provider.events["title"], titles)
@@ -404,14 +422,11 @@ class TopicIndexTest(unittest.TestCase):
                                   self.provider.requests["title"][1].prompt)
                     self.assertEqual(index.topics[0].title, "Retitled protocol")
                 else:
-                    checked = self.provider.requests["verification"][1].prompt.split("Source passages as JSON:")[0]
-                    self.assertIn("Method and test setup.", checked)
-                    self.assertNotIn("The sample withstood 40 cycles.", checked)
+                    checked = _claims(self.provider.requests["verification"][1].prompt)
+                    self.assertEqual([claim["text"] for claim in checked.values()], ["Method and test setup."])
 
     def test_a_title_rejected_on_every_attempt_gives_way_to_the_shortest_verified_claim(self):
-        self.provider.overrides["verification"] = [
-            '{"title_supported": false, "unsupported_claims": []}',
-        ] * (1 + SETTINGS.max_attempts)
+        self.provider.overrides["verification"] = [Verdict(title=False)] * (1 + SETTINGS.max_attempts)
         index = self.build()
         self.assertEqual(self.provider.events["title"], SETTINGS.max_attempts)
         self.assertEqual(self.provider.events["summary"], 2)  # one for each topic: the verified claims are kept
@@ -456,32 +471,51 @@ class TopicIndexTest(unittest.TestCase):
     def test_only_the_rejected_claims_are_written_again(self):
         self.provider.overrides["summary"] = [_answer(
             ("The sample broke.", 2), ("There was a setup.", 1), ("It was blue.", 1), ("It was red.", 9), ("It sang.",),
+            ("There was a method.", 2),
         )]
-        self.provider.overrides["verification"] = [REJECTED % "1, 3"]
-        self.provider.overrides["repair"] = [json.dumps(_repair(
-            ("The sample withstood 40 cycles.", 2), ("It was blue.", 1),
-        ))]
+        self.provider.overrides["verification"] = [Verdict(1, 3, 4)]
+        self.provider.overrides["repair"] = [_repair(
+            (3, "The sample withstood 40 cycles.", 2), (4, "It was blue.", 1), (5, "There was a method.", 1),
+            (3, "The setup was described.", 1), (9, "Nobody asked for this.", 1),
+        )]
         index = self.build()
         section = index.topics[0].sections[0]
         self.assertEqual([claim.text for claim in section.summary.claims],
-                         ["There was a setup.", "The sample withstood 40 cycles."])
+                         ["There was a setup.", "There was a method.", "The sample withstood 40 cycles."])
         self.assertEqual(section.dropped_claims, 3)
         self.assertEqual(self.provider.events["summary"], 2)  # one for each topic
         self.assertEqual(self.provider.events["repair"], 1)
-        asked = self.provider.requests["repair"][0].prompt.split("Rejected claims as JSON:\n")[1]
+        request = self.provider.requests["repair"][0]
         # with the claims that cite no sentence of the section, which the verifier was never asked about
-        self.assertEqual([claim["text"] for claim in json.loads(asked)],
-                         ["It was red.", "It sang.", "The sample broke.", "It was blue."])
-        self.assertNotIn("It was red.", self.provider.requests["verification"][0].prompt)
-        # a claim that comes back as it was is not verified again
-        self.assertNotIn("It was blue.", self.provider.requests["verification"][1].prompt)
+        self.assertEqual({number: claim["text"] for number, claim in _claims(request.prompt).items()}, {
+            "1": "It was red.", "2": "It sang.", "3": "The sample broke.", "4": "It was blue.",
+            "5": "There was a method.",
+        })
+        self.assertEqual(request.schema["properties"]["claims"]["maxItems"], 5)
+        self.assertEqual(list(request.schema["$defs"]["_RepairedClaim"]["properties"]), ["claim", "text", "sentences"])
+        first, second = (_claims(request.prompt) for request in self.provider.requests["verification"][:2])
+        self.assertNotIn("It was red.", [claim["text"] for claim in first.values()])
+        # one new claim for each rejected one, and none that comes back as it was; one with other sentences is new
+        self.assertEqual(second, {"1": {"text": "The sample withstood 40 cycles.", "sentences": [2]},
+                                  "2": {"text": "There was a method.", "sentences": [1]}})
         self.assertEqual(TopicIndex.model_validate_json(index.model_dump_json()), index)
+
+    def test_the_verifier_answers_for_every_claim_and_is_asked_again_otherwise(self):
+        self.provider.overrides["verification"] = [
+            '{"title_supported": true, "claims": {"1": true}}', '{"title_supported": true, "claims": {"2": true}}',
+        ]
+        section = self.build().topics[0].sections[0]
+        self.assertEqual((len(section.summary.claims), section.dropped_claims), (2, 0))
+        first, second, third = self.provider.requests["verification"][:3]
+        self.assertEqual(first.schema["properties"]["claims"]["required"], ["1", "2"])
+        for request in (second, third):
+            self.assertIn("judge each claim once, under its number, from 1 to 2", request.prompt)
 
     def test_a_claim_rejected_on_every_attempt_is_dropped_and_the_others_stay(self):
         self.provider.overrides["summary"] = [_answer(("There was a setup.", 1), ("The sample broke.", 2))]
-        self.provider.overrides["verification"] = [REJECTED % "2", REJECTED % "1", REJECTED % "1"]
+        self.provider.overrides["verification"] = [Verdict(2), Verdict(1), Verdict(1)]
         self.provider.overrides["repair"] = [
-            json.dumps(_repair(("The sample bent.", 2))), json.dumps(_repair(("The sample sank.", 2))),
+            _repair((1, "The sample bent.", 2)), _repair((1, "The sample sank.", 2)),
         ]
         section = self.build().topics[0].sections[0]
         self.assertEqual([claim.text for claim in section.summary.claims], ["There was a setup."])
@@ -490,7 +524,7 @@ class TopicIndexTest(unittest.TestCase):
 
     def test_a_repair_that_fails_keeps_what_was_verified(self):
         self.provider.overrides["summary"] = [_answer(("There was a setup.", 1), ("The sample broke.", 2))]
-        self.provider.overrides["verification"] = [REJECTED % "2"]
+        self.provider.overrides["verification"] = [Verdict(2)]
         self.provider.overrides["repair"] = ["not JSON"] * SETTINGS.max_attempts
         section = self.build().topics[0].sections[0]
         self.assertEqual([claim.text for claim in section.summary.claims], ["There was a setup."])
@@ -499,23 +533,22 @@ class TopicIndexTest(unittest.TestCase):
     def test_claims_are_verified_in_batches_that_fit_and_rejected_by_their_own_number(self):
         rows = [f"Row {i} of the table reports that batch {i} passed the endurance trial." for i in range(8)]
         passages = (Passage(chunk_id="t", text=" ".join(rows), embedding=(1, 0, 0)),)
-        self.provider.overrides["summary"] = [_answer(*((f"Batch {i} passed.", i + 1) for i in range(8)))]
-        self.provider.overrides["verification"] = [REJECTED % "", REJECTED % "1"]
-        settings = SETTINGS.model_copy(update={"context_window": 350, "max_output_tokens": 60})
+        claims = [f"Batch {i} passed the endurance trial that the table reports in its rows." for i in range(8)]
+        self.provider.overrides["summary"] = [_answer(*((text, i + 1) for i, text in enumerate(claims)))]
+        self.provider.overrides["verification"] = [Verdict(), Verdict(1)]
+        settings = SETTINGS.model_copy(update={"context_window": 360, "max_output_tokens": 60})
         index = build_index(passages, document=DOCUMENT, settings=settings, runtime=self.provider.runtime(),
                             checkpoint=self.checkpoint)
-        first, second = (request.prompt.split("Source passages as JSON:")[0]
-                         for request in self.provider.requests["verification"][:2])
-        held = first.count('"evidence"')
+        first, second = (_claims(request.prompt) for request in self.provider.requests["verification"][:2])
+        held = len(first)
         self.assertTrue(0 < held < 8)
-        self.assertIn(f"Batch {held} passed.", second)
-        self.assertNotIn(f"Batch {held} passed.", first)
+        self.assertEqual(second["1"]["text"], claims[held])
         self.assertEqual([claim.text for claim in index.topics[0].sections[0].summary.claims],
-                         [f"Batch {i} passed." for i in range(8) if i != held])
+                         claims[:held] + claims[held + 1:])
 
     def test_a_section_without_a_verified_claim_is_marked_when_asked_and_stops_the_build_otherwise(self):
         self.provider.overrides["summary"] = [_answer(("Fifty cycles.", 2))]
-        self.provider.overrides["verification"] = [REJECTED % "1"]
+        self.provider.overrides["verification"] = [Verdict(1)]
         index = self.build(MARK)
         marked = index.topics[0].sections[0]
         self.assertIsNone(index.topics[0].title)
@@ -535,7 +568,7 @@ class TopicIndexTest(unittest.TestCase):
         self.assertEqual(self.provider.events["summary"], 3)
 
         self.provider.overrides["summary"] = [_answer(("Fifty cycles.", 2))]
-        self.provider.overrides["verification"] = [REJECTED % "1"]
+        self.provider.overrides["verification"] = [Verdict(1)]
         self.checkpoint = self.checkpoint.with_name("strict.sqlite")
         with self.assertRaisesRegex(ValueError, "topic 1, section 1: summary failed after 3 attempts"):
             self.build()
@@ -581,7 +614,7 @@ class TopicIndexTest(unittest.TestCase):
             Passage(chunk_id=" method ", text="Method and test setup.", embedding=(1, .6, 0)),
             Passage(chunk_id="result", text="The sample withstood 40 cycles.", embedding=(1, -.6, 0)),
         )
-        settings = SETTINGS.model_copy(update={"max_topics": 1, "context_window": 404})
+        settings = SETTINGS.model_copy(update={"max_topics": 1, "context_window": 412})
         index = build_index(passages, document=DOCUMENT, settings=settings, runtime=self.provider.runtime(),
                             checkpoint=self.checkpoint)
         topic = index.topics[0]
