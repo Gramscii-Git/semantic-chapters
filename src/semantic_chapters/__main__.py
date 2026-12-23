@@ -224,7 +224,8 @@ def _build(args) -> None:
                       "topics_at_limit": len(index.topics) == request.settings.max_topics,
                       "reassignments": len(index.reassignments), "unverified_sections": unverified,
                       "claims": sum(len(section.summary.claims) for section in sections if section.summary),
-                      "dropped_claims": sum(section.dropped_claims for section in sections)}))
+                      "dropped_claims": sum(section.dropped_claims for section in sections),
+                      "uncited_passages": sum(len(section.uncited_chunk_ids) for section in sections)}))
 
 
 def _search(args) -> None:

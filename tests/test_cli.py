@@ -141,7 +141,7 @@ class CommandTest(unittest.TestCase):
             "build", data, "--runtime", runtime, "--checkpoint", directory / "build.sqlite",
             "--output", directory / "topics.json",
         )
-        self.assertEqual(result["unverified_sections"], 0)
+        self.assertEqual((result["unverified_sections"], result["uncited_passages"]), (0, 0))
         # title, claim and keyword hold eight words: two pieces of whole lines, then the keyword on its own
         self.assertEqual(
             ModelServer.embedded, ["Fatigue testing", "The sample completed the test.\nfatigue", "fatigue"],
